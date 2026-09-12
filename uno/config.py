@@ -25,7 +25,11 @@ GROQ_REASONING_FORMAT = "hidden"  # il reasoning non deve mai finire nel TTS
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
-DEEPSEEK_MODEL = "deepseek-chat"
+# Gli unici ID accettati sono 'deepseek-flash' (= DeepSeek-V4.1-Flash) e
+# 'deepseek-v4-pro' (= DeepSeek-V4-Pro-0813): il numero di versione non va
+# messo nell'ID, 'deepseek-v4.1-flash' da' 400. L'alias legacy 'deepseek-chat'
+# usato prima risolveva gia' qui.
+DEEPSEEK_MODEL = "deepseek-flash"
 
 LLM_TEMPERATURE = 0.7
 LLM_TOP_P = 0.85

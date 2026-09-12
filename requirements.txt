@@ -1,0 +1,9 @@
+openai
+python-dotenv
+requests
+sounddevice
+numpy
+torch
+kokoro
+pynput
+num2words

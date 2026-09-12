@@ -1,0 +1,78 @@
+import os
+import queue
+import time
+from collections import deque
+
+import numpy as np
+import sounddevice as sd
+import torch
+
+from .. import config
+from ..core import state
+
+torch.set_num_threads(min(2, os.cpu_count() or 1))
+vad_model, _ = torch.hub.load('snakers4/silero-vad', model='silero_vad',
+                               force_reload=False, trust_repo=True)
+vad_model.eval()
+
+_input_stream = None
+
+
+def _audio_callback(indata, frames, time_info, status):
+    if not state.stop_event.is_set():
+        state.audio_queue.put(indata.copy())
+
+
+def start_audio_stream():
+    """Apre l'InputStream una volta sola per l'intero programma."""
+    global _input_stream
+    if _input_stream is not None:
+        return
+    _input_stream = sd.InputStream(samplerate=config.SAMPLE_RATE, channels=1, dtype='float32',
+                                    blocksize=512, callback=_audio_callback)
+    _input_stream.start()
+
+
+def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
+                     max_wait_seconds=config.RECORD_MAX_WAIT_SECONDS):
+    """Registra fino a 'silence_duration' di silenzio dopo l'inizio parola."""
+    vad_model.reset_states()
+    recorded_frames, pre_buffer, is_speaking, silence_chunks = [], deque(maxlen=5), False, 0
+    chunks_for_silence = int((config.SAMPLE_RATE / 512) * silence_duration)
+    start_time = time.time()
+
+    while not state.audio_queue.empty():
+        try:
+            state.audio_queue.get_nowait()
+        except queue.Empty:
+            break
+
+    while not state.stop_event.is_set():
+        if not is_speaking and (time.time() - start_time) > max_wait_seconds:
+            break
+        try:
+            chunk = state.audio_queue.get(timeout=3.0)
+        except queue.Empty:
+            break
+        score = vad_model(torch.from_numpy(chunk.squeeze()).unsqueeze(0), config.SAMPLE_RATE).item()
+        if score > config.VAD_CONFIDENCE_THRESHOLD:
+            if not is_speaking:
+                is_speaking = True
+                recorded_frames.extend(pre_buffer)
+                pre_buffer.clear()
+            silence_chunks = 0
+            recorded_frames.append(chunk)
+        else:
+            if is_speaking:
+                silence_chunks += 1
+                recorded_frames.append(chunk)
+                if silence_chunks > chunks_for_silence:
+                    if chunks_for_silence > 0:
+                        recorded_frames = recorded_frames[:-chunks_for_silence]
+                    break
+            else:
+                pre_buffer.append(chunk)
+
+    if recorded_frames:
+        return np.concatenate(recorded_frames, axis=0).flatten()
+    return np.array([], dtype=np.float32)

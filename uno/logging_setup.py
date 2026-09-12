@@ -1,0 +1,41 @@
+import logging
+import os
+import sys
+from logging.handlers import RotatingFileHandler
+
+from . import config
+
+
+def _handler(path, fmt):
+    h = RotatingFileHandler(path, maxBytes=config.LOG_MAX_BYTES,
+                             backupCount=config.LOG_BACKUP_COUNT, encoding="utf-8")
+    h.setFormatter(logging.Formatter(fmt))
+    return h
+
+
+_full_handler = _handler(config.LOG_FILE_FULL, "%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+
+def _channel_logger(name, path, fmt, level):
+    lg = logging.getLogger(name)
+    lg.setLevel(level)
+    lg.addHandler(_handler(path, fmt))
+    lg.addHandler(_full_handler)
+    lg.propagate = False
+    return lg
+
+
+logger = logging.getLogger("uno.full")
+logger.setLevel(logging.DEBUG)
+logger.addHandler(_full_handler)
+logger.propagate = False
+
+conv_logger = _channel_logger("uno.conversazioni", config.LOG_FILE_CONVERSAZIONI,
+                               "%(asctime)s | %(message)s", logging.INFO)
+tools_logger = _channel_logger("uno.tools", config.LOG_FILE_TOOLS,
+                                "%(asctime)s | %(message)s", logging.INFO)
+
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")

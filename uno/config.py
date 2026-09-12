@@ -60,13 +60,12 @@ VAD_CONFIDENCE_THRESHOLD = 0.5
 RECORD_MAX_WAIT_SECONDS = 12
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
-# --- Audio: Kokoro (TTS) + DSP voce sintetica ---
-KOKORO_LANG_CODE = "i"
-KOKORO_VOICE = "if_sara"
-KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
-HF_TOKEN = os.getenv("HF_TOKEN")
-KOKORO_SAMPLE_RATE = 24000
-KOKORO_SPEED = 1.2
+# --- Audio: Edge TTS (voci neural it-IT) + DSP voce sintetica ---
+EDGE_VOICE = "it-IT-IsabellaNeural"   # alt: it-IT-ElsaNeural (f), it-IT-DiegoNeural (m)
+EDGE_RATE = "+10%"                     # prosodia piu' svelta, erede del vecchio speed 1.2
+EDGE_SAMPLE_RATE = 24000              # frequenza nativa dei chunk MP3 restituiti da Edge
+EDGE_CONNECT_TIMEOUT = 5              # apertura connessione: fallire in fretta se la rete e' giu'
+EDGE_RECEIVE_TIMEOUT = 30
 DSP_CARRIER_FREQ = 58.0
 DSP_MOD_DEPTH = 0.08
 DSP_DELAY_MS = 18.0

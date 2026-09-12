@@ -1,6 +1,10 @@
+import asyncio
 import queue
 import threading
 
+import aiohttp
+import edge_tts
+import miniaudio
 import numpy as np
 import sounddevice as sd
 
@@ -8,10 +12,49 @@ from .. import config
 from ..core import state
 from ..logging_setup import logger
 from .pcm import to_pcm16
-from kokoro import KPipeline
 
-kokoro_pipeline = KPipeline(repo_id=config.KOKORO_REPO_ID,
-                            lang_code=config.KOKORO_LANG_CODE)
+# --- Event loop dedicato per le chiamate async a Edge --------------------
+# Il worker TTS e' un thread sincrono (coda + sounddevice); le chiamate di
+# rete a Edge girano su questo loop separato e il worker ne attende il
+# risultato. Un connector aiohttp condiviso tiene calda DNS/TLS tra le
+# richieste, cosi' la prima frase non paga l'intero handshake (pre-warm).
+_loop = asyncio.new_event_loop()
+_connector = None
+
+
+def _run_loop():
+    asyncio.set_event_loop(_loop)
+    _loop.run_forever()
+
+
+threading.Thread(target=_run_loop, daemon=True).start()
+
+
+async def _synth_coro(text):
+    global _connector
+    if _connector is None or _connector.closed:
+        _connector = aiohttp.TCPConnector(limit=4, ttl_dns_cache=300, keepalive_timeout=30)
+    comm = edge_tts.Communicate(text, config.EDGE_VOICE, rate=config.EDGE_RATE,
+                                connector=_connector,
+                                connect_timeout=config.EDGE_CONNECT_TIMEOUT,
+                                receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
+    buf = bytearray()
+    async for chunk in comm.stream():
+        if chunk["type"] == "audio":
+            buf += chunk["data"]
+    return bytes(buf)
+
+
+def _synth_mp3(text):
+    """Sintetizza l'intera frase e restituisce i byte MP3 (bloccante)."""
+    return asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop).result()
+
+
+def prewarm():
+    """Fire-and-forget: apre in anticipo DNS/TLS/connessione all'inizio del
+    ciclo, mentre l'utente parla, cosi' la prima frase trova la rotta gia' calda."""
+    fut = asyncio.run_coroutine_threadsafe(_synth_coro("."), _loop)
+    fut.add_done_callback(lambda f: f.exception())  # consuma l'eventuale errore
 
 
 def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay):
@@ -35,17 +78,16 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
 
 
 def _synthesize(text):
-    for _, _, audio in kokoro_pipeline(text, voice=config.KOKORO_VOICE,
-                                       speed=config.KOKORO_SPEED):
-        if audio is None:
-            continue
-        if hasattr(audio, "numpy"):
-            audio = audio.numpy()
-        if len(audio) == 0:
-            continue
-        pcm = to_pcm16(audio)
-        yield _apply_spaceship_effect(pcm, config.KOKORO_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
-                                       config.DSP_MOD_DEPTH, config.DSP_DELAY_MS, config.DSP_DECAY)
+    mp3 = _synth_mp3(text)
+    if not mp3:
+        return
+    decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
+                               nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
+    pcm = np.array(decoded.samples, dtype=np.int16)
+    if len(pcm) == 0:
+        return
+    yield _apply_spaceship_effect(pcm, config.EDGE_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
+                                  config.DSP_MOD_DEPTH, config.DSP_DELAY_MS, config.DSP_DECAY)
 
 
 def speak_blocking(text):
@@ -71,7 +113,7 @@ def drain_pending():
 
 def _worker():
     try:
-        stream = sd.OutputStream(samplerate=config.KOKORO_SAMPLE_RATE, channels=1, dtype='int16')
+        stream = sd.OutputStream(samplerate=config.EDGE_SAMPLE_RATE, channels=1, dtype='int16')
         stream.start()
     except Exception as e:
         logger.error(f"Errore apertura stream TTS: {e}")

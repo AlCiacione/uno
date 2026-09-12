@@ -26,6 +26,7 @@ def run_interaction_cycle(is_auto=False):
         try:
             winsound.Beep(800, 100) if is_auto else winsound.Beep(1200, 150)
             state.set_status(config.UI_COLOR_LISTEN)
+            tts.prewarm()  # scalda DNS/TLS verso Edge mentre l'utente parla
             audio_array = vad.record_with_vad()
 
             if state.stop_event.is_set() or len(audio_array) < config.SAMPLE_RATE * 0.3:

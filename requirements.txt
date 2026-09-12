@@ -4,8 +4,8 @@ requests
 sounddevice
 numpy
 torch
-kokoro
+edge-tts
+miniaudio
 pynput
 num2words
 --extra-index-url https://download.pytorch.org/whl/cu130
-torchaudio

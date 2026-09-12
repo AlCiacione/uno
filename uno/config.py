@@ -57,8 +57,9 @@ DSP_DECAY = 0.1
 # --- Tool ---
 DEFAULT_CITY = "Venezia"
 MAX_TOOL_OUTPUT_CHARS = 3000
-SLOW_TOOLS = {"search_web", "run_sandbox_terminal"}
+SLOW_TOOLS = {"search_web", "wolfram_alpha", "run_sandbox_terminal"}
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
+WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 
 APP_ALIASES = {
     "blocco note": "notepad", "notepad": "notepad",
@@ -101,6 +102,7 @@ Sei Uno, l'intelligenza artificiale avanzata personale di Giacomo Leandro. Rivol
 - get_weather: meteo/temperatura/previsioni.
 - get_datetime: data e ora correnti.
 - calculate: qualunque calcolo numerico.
+- wolfram_alpha: calcoli avanzati, equazioni, conversioni di unità, dati scientifici/fattuali.
 - open_app: avvia programmi locali.
 - open_url: apre siti web specifici.
 - search_web: ricerche, notizie, fact-checking.

@@ -58,6 +58,24 @@ def calculate(expression):
         return f"Espressione non valida: {e}"
 
 
+# --- Wolfram Alpha -----------------------------------------------------
+def wolfram_alpha(query):
+    query = (query or "").strip()
+    if not query:
+        return "Errore: query Wolfram Alpha mancante."
+    if not config.WOLFRAM_APP_ID:
+        return "Errore: App ID Wolfram Alpha non configurato (WOLFRAM_APP_ID)."
+    try:
+        resp = requests.get("https://api.wolframalpha.com/v1/result",
+                             params={"appid": config.WOLFRAM_APP_ID, "i": query,
+                                     "units": "metric"}, timeout=8)
+        if resp.status_code == 501:
+            return "Wolfram Alpha non ha trovato una risposta."
+        resp.raise_for_status()
+        result = resp.text.strip()
+        return result or "Wolfram Alpha ha restituito una risposta vuota."
+    except requests.RequestException as e:
+        return f"Errore Wolfram Alpha: {e}"
 # --- Data/ora, meteo, ricerca web --------------------------------------
 def get_datetime():
     now = datetime.now()
@@ -243,6 +261,7 @@ AVAILABLE_TOOLS = {
     'search_web': search_web,
     'get_datetime': get_datetime,
     'calculate': calculate,
+    'wolfram_alpha': wolfram_alpha,
     'open_app': open_app,
     'open_url': open_url,
     'manage_sandbox_file': manage_sandbox_file,
@@ -297,6 +316,23 @@ TOOLS_SCHEMA = [
                 "type": "object",
                 "properties": {"expression": {"type": "string"}},
                 "required": ["expression"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "wolfram_alpha",
+            "description": "Calcoli avanzati, equazioni, conversioni di unità, dati scientifici/fattuali. "
+                           "Usa questo invece di calculate per tutto ciò che non è aritmetica pura. "
+                           "Inserisci una query chiara in linguaggio naturale.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string",
+                              "description": "Domanda o espressione da inviare a Wolfram Alpha."},
+                },
+                "required": ["query"],
             },
         },
     },

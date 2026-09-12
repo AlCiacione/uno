@@ -76,6 +76,7 @@ def wolfram_alpha(query):
         return result or "Wolfram Alpha ha restituito una risposta vuota."
     except requests.RequestException as e:
         return f"Errore Wolfram Alpha: {e}"
+
 # --- Data/ora, meteo, ricerca web --------------------------------------
 def get_datetime():
     now = datetime.now()

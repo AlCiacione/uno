@@ -45,16 +45,17 @@ VAD_CONFIDENCE_THRESHOLD = 0.5
 RECORD_MAX_WAIT_SECONDS = 12
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
-# --- Audio: Kokoro (TTS) + DSP "astronave" ---
+# --- Audio: Kokoro (TTS) + DSP voce sintetica ---
 KOKORO_LANG_CODE = "i"
 KOKORO_VOICE = "if_sara"
 KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
 HF_TOKEN = os.getenv("HF_TOKEN")
 KOKORO_SAMPLE_RATE = 24000
-DSP_CARRIER_FREQ = 70.0
-DSP_MOD_DEPTH = 0.2
-DSP_DELAY_MS = 10.0
-DSP_DECAY = 0.1
+KOKORO_SPEED = 1.2
+DSP_CARRIER_FREQ = 58.0
+DSP_MOD_DEPTH = 0.08
+DSP_DELAY_MS = 18.0
+DSP_DECAY = 0.06
 
 # --- Tool ---
 DEFAULT_CITY = "Venezia"
@@ -97,6 +98,7 @@ Sei Uno, l'intelligenza artificiale avanzata personale di Giacomo Leandro. Rivol
 [REGOLE DI OUTPUT VOCALE - TTS]
 1. LINGUA: Esclusivamente italiano.
 2. FORMATO: Un unico blocco discorsivo, niente elenchi puntati, markdown o simboli non pronunciabili.
+   Scrivi formule e risultati matematici in italiano parlato, senza LaTeX, backslash o slash.
 3. TRASPARENZA ZERO: Non menzionare mai nomi di strumenti interni, file di log o API.
 
 [PROTOCOLLO STRUMENTI]

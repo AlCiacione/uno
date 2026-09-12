@@ -18,6 +18,11 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
         return audio
     data = audio.astype(np.float32) / 32768.0
     t = np.arange(len(data)) / sample_rate
+    # Compressione morbida e modulazione minima per un timbro metallico,
+    # mantenendo intelligibilita e naturalezza della voce.
+    peak = np.max(np.abs(data))
+    if peak > 0.0:
+        data = np.tanh(data * 1.35) / np.tanh(1.35)
     data = data * ((1.0 - mod_depth) + mod_depth * np.sin(2.0 * np.pi * carrier_freq * t))
     delay_samples = int((delay_ms / 1000.0) * sample_rate)
     if delay_samples < len(data):
@@ -31,7 +36,8 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
 
 
 def _synthesize(text):
-    for _, _, audio in kokoro_pipeline(text, voice=config.KOKORO_VOICE):
+    for _, _, audio in kokoro_pipeline(text, voice=config.KOKORO_VOICE,
+                                       speed=config.KOKORO_SPEED):
         if audio is None:
             continue
         if hasattr(audio, "numpy"):

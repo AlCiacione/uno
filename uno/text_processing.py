@@ -16,6 +16,19 @@ _UNITS_IT = [
     (r'\bm\b', 'metri'), (r'\bgb\b', 'gigabyte'), (r'\bmb\b', 'megabyte'),
 ]
 
+_MATH_SYMBOLS_IT = {
+    r'\\approx': ' circa ',
+    r'\\cdot': ' per ',
+    r'\\times': ' per ',
+    r'\\pm': ' piu o meno ',
+    r'\\leq': ' minore o uguale a ',
+    r'\\geq': ' maggiore o uguale a ',
+    r'\\sin': ' seno ',
+    r'\\cos': ' coseno ',
+    r'\\tan': ' tangente ',
+    r'\\sqrt': ' radice quadrata di ',
+}
+
 
 def _number_to_words(match):
     raw = match.group(0)
@@ -34,7 +47,17 @@ def _number_to_words(match):
 def clean_text_for_tts(text):
     """Rimuove markdown/tag, espande unita' e numeri, compatta spazi."""
     text = re.sub(r'<[^>]+>', '', text)
-    text = re.sub(r'[*_`~#\[\]\(\)]', '', text)
+    for pattern, replacement in _MATH_SYMBOLS_IT.items():
+        text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+    text = re.sub(r'\\(?:frac|dfrac)\s*\{([^{}]+)\}\s*\{([^{}]+)\}',
+                  r'\1 fratto \2', text)
+    text = re.sub(r'\^\{([^{}]+)\}', r' alla \1', text)
+    text = re.sub(r'\^([A-Za-z0-9]+)', r' alla \1', text)
+    text = re.sub(r'\\[a-zA-Z]+', ' ', text)
+    text = text.replace('\\', ' ').replace('/', ' fratto ')
+    text = re.sub(r'[*_`~#\[\]\(\)\{\}]', ' ', text)
+    text = re.sub(r'\s*≈\s*', ' circa ', text)
+    text = re.sub(r'\s*([=+])\s*', r' \1 ', text)
     text = re.sub(r'(\d+(?:[.,]\d+)?)\s*%', r'\1 percento', text)
     for pattern, replacement in _UNITS_IT:
         text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)

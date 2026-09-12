@@ -48,6 +48,8 @@ GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 # --- Audio: Kokoro (TTS) + DSP "astronave" ---
 KOKORO_LANG_CODE = "i"
 KOKORO_VOICE = "if_sara"
+KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
+HF_TOKEN = os.getenv("HF_TOKEN")
 KOKORO_SAMPLE_RATE = 24000
 DSP_CARRIER_FREQ = 70.0
 DSP_MOD_DEPTH = 0.2

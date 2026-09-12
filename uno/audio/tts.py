@@ -3,13 +3,14 @@ import threading
 
 import numpy as np
 import sounddevice as sd
-from kokoro import KPipeline
 
 from .. import config
 from ..core import state
 from ..logging_setup import logger
+from kokoro import KPipeline
 
-kokoro_pipeline = KPipeline(lang_code=config.KOKORO_LANG_CODE)
+kokoro_pipeline = KPipeline(repo_id=config.KOKORO_REPO_ID,
+                            lang_code=config.KOKORO_LANG_CODE)
 
 
 def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay):

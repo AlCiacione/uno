@@ -1,5 +1,4 @@
-"""Va importato per primo: registra le DLL CUDA di nvidia-* su Windows
-PRIMA che faster-whisper/ctranslate2 vengano importati altrove."""
+"""Prepara le DLL CUDA opzionali prima di importare i moduli audio."""
 import os
 import sys
 import warnings
@@ -26,7 +25,8 @@ def _setup_windows_cuda_dlls():
         if dirs:
             os.environ["PATH"] = os.pathsep.join(dirs) + os.pathsep + os.environ.get("PATH", "")
     except ImportError:
-        print(f"[BOOT] pacchetti nvidia-* non trovati in {sys.executable}", file=sys.stderr)
+        # Le wheel CUDA di PyTorch includono già le proprie DLL.
+        return
 
 
 _setup_windows_cuda_dlls()

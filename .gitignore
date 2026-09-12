@@ -12,3 +12,6 @@ uno/sandbox/
 dist/
 build/
 *.egg-info/
+
+avvia_uno.bat
+avvia_uno.vbs

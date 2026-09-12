@@ -1,15 +1,14 @@
 import io
 import wave
 
-import numpy as np
-
 from .. import config
 from ..logging_setup import logger
 from ..providers import groq
+from .pcm import to_pcm16
 
 
 def _to_wav_bytes(audio_array, sample_rate=config.SAMPLE_RATE):
-    pcm16 = np.clip(audio_array * 32767.0, -32768, 32767).astype(np.int16)
+    pcm16 = to_pcm16(audio_array)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)

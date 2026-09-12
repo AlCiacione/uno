@@ -35,12 +35,23 @@ REQUEST_TIMEOUT = 30
 MAX_RETRIES = 2
 MAX_TOOL_HOPS = 4
 
-CODING_TRIGGERS = ["codice", "script", "terminale", "powershell", "sandbox",
-                    "programma", "funzione", "bug", "debug", "compila"]
+# Chunking dello stream LLM verso il TTS: si spezza su fine frase appena si
+# superano i caratteri minimi, e su virgola/due punti solo se la frase e' gia'
+# lunga (evita una prosodia a scatti senza sacrificare il time-to-first-audio).
+TTS_MIN_SENTENCE_CHARS = 15
+TTS_MIN_SOFT_BREAK_CHARS = 40
+
+# Routing verso DeepSeek. STEM: match a inizio parola con qualunque suffisso
+# (compila -> compilare, compilazione). EXACT: parola intera, per i termini
+# corti che come prefisso pescherebbero parole comuni (bug -> bugia, bugiardo).
+# 'programma' e 'funzione' sono stati rimossi: troppo frequenti nel parlato.
+CODING_TRIGGERS_STEM = ["codice", "script", "terminale", "powershell",
+                        "sandbox", "debug", "compila"]
+CODING_TRIGGERS_EXACT = ["bug"]
 
 # --- Audio: VAD (locale) + Whisper (STT via Groq) ---
 SAMPLE_RATE = 16000
-VAD_SILENCE_DURATION = 0.55
+VAD_SILENCE_DURATION = 0.40
 VAD_CONFIDENCE_THRESHOLD = 0.5
 RECORD_MAX_WAIT_SECONDS = 12
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"

@@ -3,6 +3,7 @@ import re
 import threading
 import time
 import winsound
+from dataclasses import dataclass
 
 from openai import APIError
 
@@ -15,6 +16,16 @@ from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA
 from .history import ConversationManager
 
 history = ConversationManager(config.SYSTEM_PROMPT)
+
+_SENTENCE_END_RE = re.compile(r'[.!?\n]\s*$')
+_SOFT_BREAK_RE = re.compile(r'[,:;]\s*$')
+
+
+@dataclass
+class StreamResult:
+    """Esito di una singola chiamata in streaming."""
+    tool_calls: list | None = None
+    full_reply: str = ""
 
 
 def _select_provider(user_text):
@@ -48,9 +59,17 @@ def _parse_tool_args(raw_args):
     return raw_args if isinstance(raw_args, dict) else {}
 
 
-def _stream_and_speak(client, model, extra, use_tools, result):
-    """Una chiamata in streaming: yield di ogni frase pronta per il TTS.
-    Popola 'result' con tool_calls / full_reply."""
+def _is_flushable(sentence):
+    """True se il buffer corrente e' un blocco sensato da mandare al TTS."""
+    length = len(sentence.strip())
+    if length > config.TTS_MIN_SENTENCE_CHARS and _SENTENCE_END_RE.search(sentence):
+        return True
+    return bool(length > config.TTS_MIN_SOFT_BREAK_CHARS and _SOFT_BREAK_RE.search(sentence))
+
+
+def _stream_and_speak(client, model, extra, use_tools):
+    """Una chiamata in streaming: yield di ogni frase pronta per il TTS,
+    restituisce (via StopIteration) lo StreamResult con tool_calls / full_reply."""
     stream = _create_completion(
         client=client, extra_body=extra, model=model, messages=history.messages,
         tools=TOOLS_SCHEMA if use_tools else None,
@@ -65,7 +84,13 @@ def _stream_and_speak(client, model, extra, use_tools, result):
     for chunk in stream:
         if state.stop_event.is_set():
             break
+        # L'ultimo chunk di molti provider porta solo le statistiche d'uso,
+        # con 'choices' vuoto: va ignorato, non fatto esplodere.
+        if not chunk.choices:
+            continue
         delta = chunk.choices[0].delta
+        if delta is None:
+            continue
 
         if delta.tool_calls:
             for tc in delta.tool_calls:
@@ -87,7 +112,7 @@ def _stream_and_speak(client, model, extra, use_tools, result):
 
         full_reply += token
         sentence += token
-        if re.search(r'[.!?\n,:]\s*$', sentence) and len(sentence.strip()) > 15:
+        if _is_flushable(sentence):
             cleaned = clean_text_for_tts(sentence)
             if cleaned:
                 yield cleaned
@@ -98,12 +123,14 @@ def _stream_and_speak(client, model, extra, use_tools, result):
         if cleaned:
             yield cleaned
 
-    result['tool_calls'] = [
-        {"id": v["id"] or f"call_{i}", "type": "function",
-         "function": {"name": v["name"], "arguments": v["arguments"]}}
-        for i, v in tool_calls_acc.items()
-    ] if tool_calls_acc else None
-    result['full_reply'] = full_reply
+    return StreamResult(
+        tool_calls=[
+            {"id": v["id"] or f"call_{i}", "type": "function",
+             "function": {"name": v["name"], "arguments": v["arguments"]}}
+            for i, v in tool_calls_acc.items()
+        ] or None,
+        full_reply=full_reply,
+    )
 
 
 def _run_tool_calls(tool_calls, content):
@@ -143,25 +170,25 @@ def query_llm_stream(user_text):
         for _ in range(config.MAX_TOOL_HOPS):
             if state.stop_event.is_set():
                 return
-            result = {}
-            yield from _stream_and_speak(client, model, extra, use_tools=True, result=result)
+            result = yield from _stream_and_speak(client, model, extra, use_tools=True)
             if state.stop_event.is_set():
                 return
 
-            tool_calls = result.get('tool_calls')
-            if not tool_calls:
-                _finalize_reply(result.get('full_reply', ''))
+            if not result.tool_calls:
+                _finalize_reply(result.full_reply)
                 return
-            _run_tool_calls(tool_calls, result.get('full_reply', ''))
+            _run_tool_calls(result.tool_calls, result.full_reply)
             if state.stop_event.is_set():
                 return
 
-        history.add_tool_result("Limite chiamate strumenti raggiunto.")
-        result = {}
-        yield from _stream_and_speak(client, model, extra, use_tools=False, result=result)
+        # Un turno utente e' sempre una posizione valida in history: evita il
+        # messaggio 'tool' orfano (senza tool_call_id) che alcune API rifiutano.
+        history.add_user("Limite di chiamate strumenti raggiunto: "
+                         "rispondi ora con le informazioni che hai gia'.")
+        result = yield from _stream_and_speak(client, model, extra, use_tools=False)
         if state.stop_event.is_set():
             return
-        _finalize_reply(result.get('full_reply', ''))
+        _finalize_reply(result.full_reply)
 
     except Exception as e:
         logger.error(f"Errore LLM: {e}")

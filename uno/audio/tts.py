@@ -7,6 +7,7 @@ import sounddevice as sd
 from .. import config
 from ..core import state
 from ..logging_setup import logger
+from .pcm import to_pcm16
 from kokoro import KPipeline
 
 kokoro_pipeline = KPipeline(repo_id=config.KOKORO_REPO_ID,
@@ -20,9 +21,7 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
     t = np.arange(len(data)) / sample_rate
     # Compressione morbida e modulazione minima per un timbro metallico,
     # mantenendo intelligibilita e naturalezza della voce.
-    peak = np.max(np.abs(data))
-    if peak > 0.0:
-        data = np.tanh(data * 1.35) / np.tanh(1.35)
+    data = np.tanh(data * 1.35) / np.tanh(1.35)
     data = data * ((1.0 - mod_depth) + mod_depth * np.sin(2.0 * np.pi * carrier_freq * t))
     delay_samples = int((delay_ms / 1000.0) * sample_rate)
     if delay_samples < len(data):
@@ -32,7 +31,7 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
     max_val = np.max(np.abs(data))
     if max_val > 1.0:
         data = data / max_val
-    return (data * 32767.0).astype(np.int16)
+    return to_pcm16(data)
 
 
 def _synthesize(text):
@@ -44,7 +43,7 @@ def _synthesize(text):
             audio = audio.numpy()
         if len(audio) == 0:
             continue
-        pcm = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16)
+        pcm = to_pcm16(audio)
         yield _apply_spaceship_effect(pcm, config.KOKORO_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
                                        config.DSP_MOD_DEPTH, config.DSP_DELAY_MS, config.DSP_DECAY)
 

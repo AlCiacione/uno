@@ -45,8 +45,24 @@ def _create_completion(client, extra_body, **kwargs):
             return client.chat.completions.create(extra_body=extra_body or None, **kwargs)
         except APIError as e:
             last_err = e
+            # Su 429 (rate limit / quota esaurita) inutile attendere il backoff
+            if getattr(e, "status_code", None) == 429:
+                break
             if attempt < config.MAX_RETRIES:
                 time.sleep(0.5 * (attempt + 1))
+
+    # Fallback reattivo su Groq: se gpt-oss-120b va in 429, passa a Qwen 27B (bucket separato)
+    if (getattr(last_err, "status_code", None) == 429
+            and client == providers.groq
+            and getattr(config, "GROQ_MODEL_FALLBACK", None)
+            and kwargs.get("model") != config.GROQ_MODEL_FALLBACK):
+        fallback_model = config.GROQ_MODEL_FALLBACK
+        logger.warning(
+            f"Rate limit 429 su {kwargs.get('model')}. Fallback reattivo a {fallback_model}"
+        )
+        kwargs["model"] = fallback_model
+        return client.chat.completions.create(extra_body=None, **kwargs)
+
     raise last_err
 
 

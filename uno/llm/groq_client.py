@@ -183,6 +183,7 @@ def _finalize_reply(full_reply):
 def query_llm_stream(user_text):
     """Routing provider + loop tool-call: generator di frasi TTS-ready."""
     client, model, extra = _select_provider(user_text)
+    history.compact_tool_results()  # stubba i tool-result vecchi (turno di grazia)
     history.add_user(user_text)
     conv_logger.info(f"UTENTE: {user_text} (modello={model})")
 

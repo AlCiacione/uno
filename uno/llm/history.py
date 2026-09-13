@@ -1,5 +1,7 @@
 from .. import config
 
+_TOOL_STUB = "[risultato non più in memoria]"
+
 
 class ConversationManager:
     """History trimmata su confini di turno (mai spezza tool_calls -> tool)."""
@@ -25,6 +27,18 @@ class ConversationManager:
     def drop_last_if_user(self):
         if self.messages and self.messages[-1]["role"] == "user":
             self.messages.pop()
+
+    def compact_tool_results(self):
+        """Stubba i risultati-tool dei turni precedenti, con un turno di grazia:
+        quelli dopo l'ultimo messaggio utente (l'ultimo turno) restano pieni.
+        Le battute parlate restano intatte, il filo del discorso non si perde.
+        Un tool-result verboso pesa ~375 token e verrebbe rispedito a ogni
+        chiamata finché resta in finestra."""
+        last_user = max((i for i, m in enumerate(self.messages)
+                         if m["role"] == "user"), default=-1)
+        for i, m in enumerate(self.messages):
+            if m["role"] == "tool" and i < last_user and m["content"] != _TOOL_STUB:
+                m["content"] = _TOOL_STUB
 
     def trim(self):
         max_len = 1 + config.MAX_HISTORY_TURNS * 2

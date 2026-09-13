@@ -135,8 +135,12 @@ def _stream_and_speak(client, model, extra, use_tools):
 
 def _run_tool_calls(tool_calls, content):
     history.add_assistant(content, tool_calls)
-    for tc in tool_calls:
+    for i, tc in enumerate(tool_calls):
         if state.stop_event.is_set():
+            # Ogni tool_call deve avere la sua risposta, altrimenti la prossima
+            # richiesta riceve 400: chiudi quelle rimaste prima di uscire.
+            for pending in tool_calls[i:]:
+                history.add_tool_result("Operazione annullata.", pending["id"])
             return
         fn_name = tc["function"]["name"]
         fn_args = _parse_tool_args(tc["function"]["arguments"])

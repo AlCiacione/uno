@@ -1,5 +1,6 @@
 import os
 import queue
+import threading
 import time
 from collections import deque
 
@@ -16,10 +17,13 @@ vad_model, _ = torch.hub.load('snakers4/silero-vad', model='silero_vad',
 vad_model.eval()
 
 _input_stream = None
+# ponytail: il callback accoda solo mentre si registra, altrimenti a riposo
+# audio_queue cresce senza limite (~64 KB/s). Gate esplicito, niente maxsize.
+_capturing = threading.Event()
 
 
 def _audio_callback(indata, frames, time_info, status):
-    if not state.stop_event.is_set():
+    if _capturing.is_set() and not state.stop_event.is_set():
         state.audio_queue.put(indata.copy())
 
 
@@ -47,6 +51,7 @@ def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
         except queue.Empty:
             break
 
+    _capturing.set()
     while not state.stop_event.is_set():
         if not is_speaking and (time.time() - start_time) > max_wait_seconds:
             break
@@ -72,6 +77,7 @@ def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
                     break
             else:
                 pre_buffer.append(chunk)
+    _capturing.clear()
 
     if recorded_frames:
         return np.concatenate(recorded_frames, axis=0).flatten()

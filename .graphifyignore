@@ -1,0 +1,16 @@
+# Graphify deve indicizzare SOLO il pacchetto uno/, che contiene il codice reale.
+# Approccio whitelist: ignora tutto, poi ri-includi uno/.
+*
+
+!uno/
+!uno/**
+
+# Esclusioni runtime anche dentro uno/ (log, sandbox, bytecode)
+uno/logs/
+uno/sandbox/
+**/__pycache__/
+*.py[cod]
+
+# Nota: con 'extract --code-only' i file non-codice (README, pyproject, uv.lock)
+# vengono comunque saltati, ma la whitelist li esclude a monte anche dal grafo
+# semantico completo.

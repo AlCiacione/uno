@@ -3,9 +3,18 @@
 __pycache__/
 *.py[cod]
 
+# Cartella scaffold / non usata
+src/
+
+# Dati runtime e log
 uno/logs/
 uno/sandbox/
 
+# Configurazione locale agenti e graphify
+.kilo/
+graphify-out/
+
+# Cache e build
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -13,5 +22,8 @@ dist/
 build/
 *.egg-info/
 
+# Script locali
 avvia_uno.bat
 avvia_uno.vbs
+
+

@@ -54,7 +54,13 @@ def prewarm():
     """Fire-and-forget: apre in anticipo DNS/TLS/connessione all'inizio del
     ciclo, mentre l'utente parla, cosi' la prima frase trova la rotta gia' calda."""
     fut = asyncio.run_coroutine_threadsafe(_synth_coro("."), _loop)
-    fut.add_done_callback(lambda f: f.exception())  # consuma l'eventuale errore
+    fut.add_done_callback(_log_prewarm_error)
+
+
+def _log_prewarm_error(fut):
+    exc = fut.exception()
+    if exc:
+        logger.debug(f"Prewarm TTS fallito: {exc}")
 
 
 def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay):
@@ -136,7 +142,13 @@ def _worker():
                 for chunk in _synthesize(text):
                     if state.stop_event.is_set():
                         break
-                    stream.write(chunk)
+                    # Scrittura a blocchi da 0.1 s: rende il barge-in reattivo
+                    # anche a meta' frase (stream.write blocca tutto il buffer).
+                    block = config.EDGE_SAMPLE_RATE // 10
+                    for i in range(0, len(chunk), block):
+                        if state.stop_event.is_set():
+                            break
+                        stream.write(chunk[i:i + block])
             except Exception as e:
                 logger.error(f"Errore TTS: {e}")
             finally:

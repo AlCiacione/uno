@@ -12,10 +12,9 @@ from datetime import datetime
 import requests
 
 from .. import config
-from ..audio.tts import speak_blocking
-from ..audio.vad import record_with_vad
-from ..audio.whisper import transcribe_audio
 from ..logging_setup import tools_logger
+# audio.* importati lazy dentro _ask_voice_confirmation: cosi' importare questo
+# modulo (e testarlo) non trascina torch/sounddevice.
 
 # --- Calcolatrice sicura (eval solo via AST) ---------------------------
 _CALC_OPS = {
@@ -37,7 +36,11 @@ def _calc_eval(node):
             return node.value
         raise ValueError("valore non numerico non consentito")
     if isinstance(node, ast.BinOp) and type(node.op) in _CALC_OPS:
-        return _CALC_OPS[type(node.op)](_calc_eval(node.left), _calc_eval(node.right))
+        left, right = _calc_eval(node.left), _calc_eval(node.right)
+        # ponytail: cap su base/esponente, altrimenti 9**9**9 blocca il processo.
+        if isinstance(node.op, ast.Pow) and (abs(right) > 512 or abs(left) > 1e6):
+            raise ValueError("esponente troppo grande")
+        return _CALC_OPS[type(node.op)](left, right)
     if isinstance(node, ast.UnaryOp) and type(node.op) in _CALC_OPS:
         return _CALC_OPS[type(node.op)](_calc_eval(node.operand))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
@@ -47,6 +50,8 @@ def _calc_eval(node):
 
 
 def calculate(expression):
+    if len(expression) > 200:
+        return "Espressione non valida: troppo lunga."
     try:
         result = _calc_eval(ast.parse(expression, mode="eval"))
         if isinstance(result, float) and result.is_integer():
@@ -126,6 +131,8 @@ def open_app(app_name):
         return "Errore: nome applicazione mancante."
     key = app_name.strip().lower()
     resolved = config.APP_ALIASES.get(key, app_name.strip()).replace('"', '')
+    if any(c in resolved for c in '&|<>^%'):
+        return f"Errore: nome applicazione '{app_name}' non valido."
     try:
         cmd_arg = f'"{resolved}"' if ' ' in resolved else resolved
         subprocess.Popen(["cmd", "/c", "start", "", cmd_arg], shell=False, cwd=config.BASE_DIR)
@@ -151,6 +158,10 @@ def open_url(url):
 
 # --- Conferma vocale per operazioni distruttive --------------------------
 def _ask_voice_confirmation(prompt):
+    from ..audio.tts import speak_blocking
+    from ..audio.vad import record_with_vad
+    from ..audio.whisper import transcribe_audio
+
     winsound.Beep(800, 200)
     speak_blocking(prompt)
     confirm_audio = record_with_vad(silence_duration=1.0)

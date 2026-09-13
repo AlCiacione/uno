@@ -88,7 +88,10 @@ APP_ALIASES = {
 
 SANDBOX_ALLOWED_COMMANDS = {"dir", "type", "echo", "copy", "move", "del", "mkdir",
                              "rmdir", "findstr", "more", "cd", "ren", "cls", "where"}
-SANDBOX_FORBIDDEN_CHARS = ["&", "|", ";", ">", "<", "%", "$", "..", ":\\", ":/"]
+# Backtick, parentesi e quote sono vietati: senza di essi -Command non puo'
+# annidare cmdlet (es. "dir (iex 'calc')") e la whitelist sul primo token regge.
+SANDBOX_FORBIDDEN_CHARS = ["&", "|", ";", ">", "<", "%", "$", "..", ":\\", ":/",
+                            "`", "(", ")", "{", "}", "[", "]", "'", '"']
 SANDBOX_DESTRUCTIVE_COMMANDS = {"del", "rmdir"}
 
 # --- Hotkey e UI ---

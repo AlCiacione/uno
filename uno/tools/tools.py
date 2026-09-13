@@ -321,9 +321,8 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calculate",
-            "description": "Calcola un'espressione matematica esatta in Python. Operatori: + - * / // % ** "
-                            "e parentesi. Funzioni supportate: sqrt, abs, round, min, max, floor, ceil, log, "
-                            "log10 (es. '120 * 1.22' o 'sqrt(144)'). Nessun'altra funzione o nome è ammesso.",
+            "description": "Aritmetica esatta. Operatori + - * / // % ** e solo le funzioni sqrt, abs, "
+                            "round, min, max, floor, ceil, log, log10.",
             "parameters": {
                 "type": "object",
                 "properties": {"expression": {"type": "string"}},
@@ -335,9 +334,8 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "wolfram_alpha",
-            "description": "Calcoli avanzati, equazioni, conversioni di unità, dati scientifici/fattuali. "
-                           "Usa questo invece di calculate per tutto ciò che non è aritmetica pura. "
-                           "Inserisci una query chiara in linguaggio naturale.",
+            "description": "Calcoli avanzati, equazioni, conversioni di unità, dati scientifici e fattuali: "
+                           "tutto ciò che non è aritmetica pura. Query in linguaggio naturale.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -352,9 +350,8 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "open_app",
-            "description": "Avvia un'applicazione desktop locale. Alias riconosciuti: blocco note/notepad, "
-                            "calcolatrice/calc, esplora risorse/file explorer/explorer, spotify, chrome/browser, "
-                            "word, excel, paint. Per altri nomi tenta comunque l'avvio diretto.",
+            "description": "Avvia un'applicazione desktop locale dal nome parlato (es. Spotify, Chrome, "
+                            "Blocco note, Word). Gli alias comuni sono risolti internamente.",
             "parameters": {
                 "type": "object",
                 "properties": {"app_name": {"type": "string"}},
@@ -378,23 +375,20 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "manage_sandbox_file",
-            "description": "Gestisce file nella cartella sandbox locale (nessun accesso fuori da essa). "
-                            "'filename' obbligatorio tranne per 'list'. 'content' obbligatorio per "
-                            "create/modify/overwrite. 'delete' richiede sempre conferma vocale esplicita: "
-                            "non trattarla come fallita se il risultato indica attesa di conferma.",
+            "description": "Gestisce file nella sandbox locale (solo lì). 'delete' chiede conferma vocale: "
+                            "se il risultato indica attesa di conferma non è un fallimento.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ["list", "create", "modify", "overwrite", "read", "delete"],
-                        "description": "list=elenca, create=crea nuovo, modify=aggiungi in coda, "
-                                       "overwrite=sovrascrivi, read=leggi, delete=elimina (con conferma vocale).",
+                        "description": "modify aggiunge in coda; delete richiede conferma vocale.",
                     },
                     "filename": {"type": "string",
-                                 "description": "Nome del file nella sandbox. Obbligatorio tranne per 'list'."},
+                                 "description": "Nome file. Obbligatorio tranne per 'list'."},
                     "content": {"type": "string",
-                                "description": "Contenuto testuale. Obbligatorio per create/modify/overwrite."},
+                                "description": "Contenuto. Obbligatorio per create/modify/overwrite."},
                 },
                 "required": ["action"],
             },
@@ -404,9 +398,9 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "run_sandbox_terminal",
-            "description": "Esegue UN SOLO comando PowerShell atomico nella sandbox (niente concatenazioni "
-                            "con && ; & |). Comandi ammessi: dir, type, echo, copy, move, del, mkdir, rmdir, "
-                            "findstr, more, cd, ren, cls, where. 'del' e 'rmdir' richiedono conferma vocale.",
+            "description": "Un solo comando PowerShell atomico nella sandbox, niente concatenazioni (&& ; & |). "
+                            "Ammessi: dir, type, echo, copy, move, del, mkdir, rmdir, findstr, more, cd, ren, "
+                            "cls, where. 'del' e 'rmdir' chiedono conferma vocale.",
             "parameters": {
                 "type": "object",
                 "properties": {"command": {"type": "string"}},

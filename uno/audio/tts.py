@@ -1,6 +1,12 @@
 import asyncio
+import concurrent.futures
+import os
 import queue
+import subprocess
+import tempfile
 import threading
+import time
+import wave
 
 import aiohttp
 import edge_tts
@@ -20,6 +26,7 @@ from .pcm import to_pcm16
 # richieste, cosi' la prima frase non paga l'intero handshake (pre-warm).
 _loop = asyncio.new_event_loop()
 _connector = None
+_fallback_warned = False
 
 
 def _run_loop():
@@ -46,22 +53,51 @@ async def _synth_coro(text):
     return bytes(buf)
 
 
-def _synth_mp3(text):
-    """Sintetizza l'intera frase e restituisce i byte MP3 (bloccante)."""
-    return asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop).result()
+# Voce SAPI it-IT se installata; testo e percorso passano via variabili
+# d'ambiente, mai interpolati nel comando.
+_SAPI_SCRIPT = (
+    "Add-Type -AssemblyName System.Speech; "
+    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+    "$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'it-IT' } "
+    "| Select-Object -First 1; "
+    "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+    "$s.SetOutputToWaveFile($env:UNO_TTS_WAV, "
+    "[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(24000, 'Sixteen', 'Mono')); "
+    "$s.Speak($env:UNO_TTS_TEXT); $s.Dispose()"
+)
+
+
+def _sapi_pcm(text):
+    """Voce di riserva offline (Windows SAPI): PCM int16 mono a 24 kHz."""
+    # ponytail: lento (~0,5-1 s di avvio PowerShell), ma solo quando Edge non risponde
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        subprocess.run(["powershell", "-NonInteractive", "-NoProfile", "-Command", _SAPI_SCRIPT],
+                       env={**os.environ, "UNO_TTS_TEXT": text, "UNO_TTS_WAV": path},
+                       capture_output=True, timeout=20, check=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+        with wave.open(path, "rb") as w:
+            return np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    finally:
+        os.remove(path)
 
 
 def prewarm():
     """Fire-and-forget: apre in anticipo DNS/TLS/connessione all'inizio del
     ciclo, mentre l'utente parla, cosi' la prima frase trova la rotta gia' calda."""
-    fut = asyncio.run_coroutine_threadsafe(_synth_coro("."), _loop)
-    fut.add_done_callback(_log_prewarm_error)
+    # ponytail: rimuovere se i log LATENZA non mostrano guadagno su primo_audio
+    t0 = time.perf_counter()
+    fut = asyncio.run_coroutine_threadsafe(_synth_coro("Ok."), _loop)
+    fut.add_done_callback(lambda f: _log_prewarm(f, t0))
 
 
-def _log_prewarm_error(fut):
+def _log_prewarm(fut, t0):
     exc = fut.exception()
     if exc:
         logger.debug(f"Prewarm TTS fallito: {exc}")
+    else:
+        logger.debug(f"Prewarm TTS in {time.perf_counter() - t0:.2f}s")
 
 
 def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay, drive):
@@ -84,13 +120,31 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
     return to_pcm16(data)
 
 
-def _synthesize(text):
-    mp3 = _synth_mp3(text)
-    if not mp3:
+def _wait_pcm(text, fut):
+    """Attende la sintesi gia' avviata da say(); None se interrotta. Se Edge
+    fallisce ripiega su SAPI. Aggiorna state.timing['attesa_sintesi_max']."""
+    global _fallback_warned
+    t0 = time.perf_counter()
+    while not concurrent.futures.wait([fut], timeout=0.05).done:
+        if state.stop_event.is_set():
+            return None
+    try:
+        mp3 = fut.result()
+        decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
+                                   nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
+        pcm = np.array(decoded.samples, dtype=np.int16)
+    except concurrent.futures.CancelledError:
         return None
-    decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
-                               nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
-    pcm = np.array(decoded.samples, dtype=np.int16)
+    except Exception as e:
+        if not _fallback_warned:
+            logger.warning(f"Edge TTS non disponibile ({e!r}): uso la voce SAPI di riserva")
+            _fallback_warned = True
+        pcm = _sapi_pcm(text)
+    # La prima frase del ciclo e' gia' misurata da primo_audio: qui conta la
+    # pausa tra una frase e l'altra.
+    if "primo_audio" in state.timing:
+        wait = time.perf_counter() - t0
+        state.timing["attesa_sintesi_max"] = max(wait, state.timing.get("attesa_sintesi_max", 0.0))
     if len(pcm) == 0:
         return None
     return _apply_spaceship_effect(pcm, config.EDGE_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
@@ -98,11 +152,21 @@ def _synthesize(text):
                                    config.DSP_DRIVE)
 
 
+def say(text, done=None, timeout=None):
+    """Avvia subito la sintesi e accoda la frase; blocca solo se la coda e' piena."""
+    fut = asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop)
+    try:
+        state.tts_queue.put((text, fut, done), timeout=timeout)
+    except queue.Full:
+        fut.cancel()
+        raise
+
+
 def speak_blocking(text):
     """Accoda una frase e ATTENDE che sia pronunciata (usato dalle conferme vocali)."""
     done = threading.Event()
     try:
-        state.tts_queue.put((text, done), timeout=5.0)
+        say(text, done, timeout=5.0)
         done.wait(timeout=60.0)
     except Exception as e:
         logger.error(f"Errore riproduzione conferma vocale: {e}", exc_info=True)
@@ -112,37 +176,47 @@ def drain_pending():
     """Scarta il TTS non ancora pronunciato (es. dopo un barge-in)."""
     while True:
         try:
-            _text, done = state.tts_queue.get_nowait()
+            _text, fut, done = state.tts_queue.get_nowait()
         except queue.Empty:
             return
+        if fut is not None:
+            fut.cancel()
         if done is not None:
             done.set()
 
 
 def _worker(stream):
+    # Coda: (testo, future della sintesi, evento done). (None, None, done) = flush.
+    block = config.EDGE_SAMPLE_RATE // 10
     try:
         while True:
             try:
-                text, done = state.tts_queue.get(timeout=0.2)
+                text, fut, done = state.tts_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
-            if text is None or state.stop_event.is_set():
-                if done is not None:
-                    done.set()
-                continue
             try:
-                chunk = _synthesize(text)
-                if chunk is not None:
-                    # Scrittura a blocchi da 0.1 s: barge-in reattivo anche a
-                    # meta' frase (stream.write blocca tutto il buffer).
-                    block = config.EDGE_SAMPLE_RATE // 10
-                    for i in range(0, len(chunk), block):
-                        if state.stop_event.is_set():
-                            break
-                        stream.write(chunk[i:i + block])
+                if text is None or state.stop_event.is_set():
+                    continue
+                chunk = _wait_pcm(text, fut)
+                if chunk is None or state.stop_event.is_set():
+                    continue
+                state.timing.setdefault("primo_audio", time.perf_counter())
+                if state.muted:
+                    continue
+                # Scrittura a blocchi da 0.1 s: barge-in reattivo anche a
+                # meta' frase (stream.write blocca tutto il buffer).
+                for i in range(0, len(chunk), block):
+                    if state.stop_event.is_set() or state.muted:
+                        break
+                    b = chunk[i:i + block]
+                    state.tts_level = float(np.sqrt(np.mean((b.astype(np.float32) / 32768.0) ** 2)))
+                    stream.write(b)
             except Exception as e:
                 logger.error(f"Errore TTS: {e}")
             finally:
+                if fut is not None:
+                    fut.cancel()  # no-op se gia' conclusa
+                state.tts_level = 0.0
                 if done is not None:
                     done.set()
     finally:

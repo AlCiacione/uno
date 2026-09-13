@@ -1,23 +1,18 @@
 import json
-import re
-import threading
 import time
-import winsound
 
 from openai import APIError, APITimeoutError
 
 from .. import config, providers
+from ..audio import earcon
 from ..core import state
 from ..logging_setup import conv_logger, logger, tools_logger
-from ..text_processing import clean_text_for_tts, is_coding_request
-from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA
+from ..text_processing import clean_text_for_tts, is_coding_request, split_ready
+from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 
 from .history import ConversationManager
 
 history = ConversationManager(config.SYSTEM_PROMPT)
-
-_SENTENCE_END_RE = re.compile(r'[.!?\n]\s*$')
-_SOFT_BREAK_RE = re.compile(r'[,:;]\s*$')
 
 
 def _select_provider(user_text):
@@ -70,14 +65,6 @@ def _parse_tool_args(raw_args):
     return raw_args if isinstance(raw_args, dict) else {}
 
 
-def _is_flushable(sentence):
-    """True se il buffer corrente e' un blocco sensato da mandare al TTS."""
-    length = len(sentence.strip())
-    if length > config.TTS_MIN_SENTENCE_CHARS and _SENTENCE_END_RE.search(sentence):
-        return True
-    return bool(length > config.TTS_MIN_SOFT_BREAK_CHARS and _SOFT_BREAK_RE.search(sentence))
-
-
 def _stream_and_speak(client, model, extra, use_tools):
     """Una chiamata in streaming: yield di ogni frase pronta per il TTS,
     restituisce (via StopIteration) la coppia (tool_calls, full_reply)."""
@@ -90,7 +77,7 @@ def _stream_and_speak(client, model, extra, use_tools):
 
     full_reply, sentence = "", ""
     tool_calls_acc = {}
-    first_token = True
+    first_token = first_chunk = True
 
     for chunk in stream:
         if state.stop_event.is_set():
@@ -123,11 +110,14 @@ def _stream_and_speak(client, model, extra, use_tools):
 
         full_reply += token
         sentence += token
-        if _is_flushable(sentence):
-            cleaned = clean_text_for_tts(sentence)
+        while True:  # un token puo' completare piu' di un chunk
+            ready, sentence = split_ready(sentence, first_chunk)
+            if ready is None:
+                break
+            cleaned = clean_text_for_tts(ready)
             if cleaned:
+                first_chunk = False
                 yield cleaned
-            sentence = ""
 
     if not tool_calls_acc and sentence.strip() and not state.stop_event.is_set():
         cleaned = clean_text_for_tts(sentence)
@@ -155,7 +145,7 @@ def _run_tool_calls(tool_calls, content):
         fn_args = _parse_tool_args(tc["function"]["arguments"])
         tools_logger.info(f"CHIAMATA: {fn_name} args={fn_args}")
         if fn_name in config.SLOW_TOOLS:
-            threading.Thread(target=winsound.Beep, args=(1400, 40), daemon=True).start()
+            earcon.play("tool")
         fn = AVAILABLE_TOOLS.get(fn_name)
         try:
             tool_result = fn(**fn_args) if fn else f"Strumento '{fn_name}' sconosciuto."
@@ -176,6 +166,8 @@ def _finalize_reply(full_reply):
 def query_llm_stream(user_text):
     """Routing provider + loop tool-call: generator di frasi TTS-ready."""
     client, model, extra = _select_provider(user_text)
+    # Memoria a lungo termine riletta a ogni turno: un 'ricorda' vale dal turno dopo.
+    history.messages[0]["content"] = config.SYSTEM_PROMPT + memoria_prompt()
     history.compact_tool_results()  # stubba i tool-result vecchi (turno di grazia)
     history.add_user(user_text)
     conv_logger.info(f"UTENTE: {user_text} (modello={model})")

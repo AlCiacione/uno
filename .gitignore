@@ -9,6 +9,7 @@ src/
 # Dati runtime e log
 uno/logs/
 uno/sandbox/
+uno/data/
 
 # Configurazione locale agenti e graphify
 .kilo/

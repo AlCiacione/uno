@@ -8,7 +8,7 @@ from . import config
 _UNITS_IT = [
     (re.compile(p, re.IGNORECASE), r) for p, r in [
         (r'km/h', 'chilometri orari'), (r'm/s', 'metri al secondo'),
-        (r'°C', 'gradi centigradi'), (r'°', 'gradi'),
+        (r'°C', ' gradi centigradi'), (r'°', ' gradi'),
         (r'\bkm\b', 'chilometri'), (r'\bkg\b', 'chilogrammi'),
         (r'\bcm\b', 'centimetri'), (r'\bmm\b', 'millimetri'),
         (r'\bm\b', 'metri'), (r'\bgb\b', 'gigabyte'), (r'\bmb\b', 'megabyte'),
@@ -37,11 +37,18 @@ _POW_RE = re.compile(r'\^([A-Za-z0-9]+)')
 _LATEX_CMD_RE = re.compile(r'\\[a-zA-Z]+')
 _MARKUP_RE = re.compile(r'[*_`~#\[\]\(\)\{\}]')
 _APPROX_RE = re.compile(r'\s*≈\s*')
-_OPERATOR_RE = re.compile(r'\s*([=+])\s*')
+_HYPHENS = str.maketrans('‐‑–', '---')
 _PERCENT_RE = re.compile(r'(\d+(?:[.,]\d+)?)\s*%')
 _FRACTION_SLASH_RE = re.compile(r'(?<=\d)\s*/\s*(?=\d)')
-_NUMBER_RE = re.compile(r'\d+(?:[.,]\d+)?')
+# Meno solo a inizio testo, dopo spazio o '(': '5-10' e 'sud-est' restano.
+_NEGATIVE_RE = re.compile(r'(?<![^\s(])-(?=\d)')
+# Migliaia all'italiana (1.234.567,5) prima dei decimali semplici (3,14 / 20.9).
+# ponytail: '2.500' e' sempre migliaia, un decimale all'inglese con 3 cifre
+# viene letto male; il meteo usa 1 decimale. Se serve, disambiguare dal contesto.
+_NUMBER_RE = re.compile(r'(\d{1,3}(?:\.\d{3})+)(?!\d)(?:,(\d+))?|(\d+)(?:[.,](\d+))?')
 _SPACES_RE = re.compile(r'\s+')
+_SENTENCE_BREAK_RE = re.compile(r'[.!?…](?=\s)|\n')
+_SOFT_BREAK_RE = re.compile(r'[,;:](?=\s)')
 
 # Match su confine di parola: evita che 'bug' peschi 'bugia' o 'programma'
 # una serata in TV, che con il vecchio match per sottostringa finivano su DeepSeek.
@@ -69,19 +76,42 @@ def _time_to_words(match):
 
 
 def _number_to_words(match):
-    raw = match.group(0)
-    normalized = raw.replace('.', '').replace(',', '.') if ',' in raw else raw
+    if match.group(1):
+        whole, dec = match.group(1).replace('.', ''), match.group(2)
+    else:
+        whole, dec = match.group(3), match.group(4)
     try:
-        value = float(normalized)
-        if value.is_integer():
-            value = int(value)
-        return num2words(value, lang='it')
-    except (ValueError, NotImplementedError):
-        return raw
+        words = num2words(int(whole), lang='it')
+        if not dec or not dec.strip('0'):
+            return words
+        # Decimali corti letti come numero (3,14 -> quattordici), gli altri cifra per cifra.
+        if len(dec) <= 2 and dec[0] != '0':
+            return f"{words} virgola {num2words(int(dec), lang='it')}"
+        return f"{words} virgola " + ' '.join(num2words(int(d), lang='it') for d in dec)
+    except (ValueError, NotImplementedError, OverflowError):
+        return match.group(0)
+
+
+def split_ready(buffer, first):
+    """Taglia dal buffer dello stream il prossimo chunk per il TTS (vedi config).
+    Restituisce (chunk, resto); chunk None se nessun confine e' ancora valido."""
+    ends = [m.end() for m in _SENTENCE_BREAK_RE.finditer(buffer)]
+    if first:
+        for end in ends:
+            if len(buffer[:end].strip()) >= config.TTS_MIN_SENTENCE_CHARS:
+                return buffer[:end], buffer[end:].lstrip()
+        ends = [m.end() for m in _SOFT_BREAK_RE.finditer(buffer)]
+        min_chars = config.TTS_FIRST_SOFT_BREAK_CHARS
+    else:
+        min_chars = config.TTS_MIN_CHUNK_CHARS
+    if ends and len(buffer[:ends[-1]].strip()) >= min_chars:
+        return buffer[:ends[-1]], buffer[ends[-1]:].lstrip()
+    return None, buffer
 
 
 def clean_text_for_tts(text):
     """Rimuove markdown/tag/LaTeX, espande unita' e numeri, compatta spazi."""
+    text = text.translate(_HYPHENS)
     text = _TAG_RE.sub('', text)
     for pattern, replacement in _MATH_SYMBOLS_IT:
         text = pattern.sub(replacement, text)
@@ -92,7 +122,7 @@ def clean_text_for_tts(text):
     text = text.replace('\\', ' ')
     text = _MARKUP_RE.sub(' ', text)
     text = _APPROX_RE.sub(' circa ', text)
-    text = _OPERATOR_RE.sub(r' \1 ', text)
+    text = text.replace('=', ' uguale ').replace('+', ' più ')
     text = _PERCENT_RE.sub(r'\1 percento', text)
     # Date e orari prima di toccare '/' e ':', altrimenti 12/09/2025 finirebbe
     # letto come una frazione.
@@ -105,6 +135,7 @@ def clean_text_for_tts(text):
     # Solo le frazioni numeriche diventano "fratto"; gli altri slash spariscono.
     text = _FRACTION_SLASH_RE.sub(' fratto ', text)
     text = text.replace('/', ' ')
+    text = _NEGATIVE_RE.sub('meno ', text)
     text = _NUMBER_RE.sub(_number_to_words, text)
     return _SPACES_RE.sub(' ', text).strip()
 

@@ -1,30 +1,76 @@
+import os
 import tkinter as tk
 
 from .. import config
 from ..core import state
 
+_KEY = "#010203"          # colore chiave reso trasparente: resta visibile solo il cerchio
+_TTS_SCALE = 0.4          # la voce TTS ha RMS ~2-3x il microfono: stesso gain, meno saturazione
+
 
 class StatusUI:
-    """Piccolo semaforo 20x20 in alto a destra: colore = stato di Uno."""
+    """Pallino in alto a destra: colore = stato di Uno, raggio = volume."""
 
     def __init__(self):
+        s = config.UI_SIZE
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
+        self.root.attributes("-transparentcolor", _KEY)
         w = self.root.winfo_screenwidth()
-        self.root.geometry(f"20x20+{w - 40}+20")
-        self.root.configure(bg='black')
+        self.root.geometry(f"{s}x{s}+{w - s - 20}+20")
+        self.root.configure(bg=_KEY)
 
-        self.canvas = tk.Canvas(self.root, width=20, height=20, bg='black', highlightthickness=0)
+        self.canvas = tk.Canvas(self.root, width=s, height=s, bg=_KEY, highlightthickness=0)
         self.canvas.pack()
-        self.circle = self.canvas.create_oval(2, 2, 18, 18, fill=config.UI_COLOR_IDLE, outline="")
+        self.color = config.UI_COLOR_IDLE
+        self.circle = self.canvas.create_oval(0, 0, 0, 0, fill=self.color, outline="")
+        self.pulse = 0.0
 
-        self.root.after(60, self._poll)
+        self.muted_var = tk.BooleanVar(value=state.muted)
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.menu.add_checkbutton(label="Muto", variable=self.muted_var,
+                                  command=lambda: setattr(state, "muted", self.muted_var.get()))
+        self.menu.add_command(label="Apri log", command=lambda: os.startfile(config.LOG_DIR))
+        self.menu.add_separator()
+        self.menu.add_command(label="Esci", command=self._quit)
+        self.canvas.bind("<Button-3>", self._popup)
 
-    def _poll(self):
+        self._tick()
+
+    def _popup(self, event):
+        try:
+            self.menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.menu.grab_release()
+
+    def _quit(self):
+        self.root.destroy()
+        os._exit(0)  # il listener degli hotkey blocca: serve l'uscita dura
+
+    def _tick(self):
         for color in state.poll_status():
-            self.canvas.itemconfig(self.circle, fill=color)
-        self.root.after(60, self._poll)
+            self.color = color
+        if self.color == config.UI_COLOR_LISTEN:
+            target = state.mic_level
+        elif self.color == config.UI_COLOR_SPEAK:
+            target = state.tts_level * _TTS_SCALE
+        else:
+            target = 0.0
+        target = min(1.0, target * config.UI_PULSE_GAIN)
+        # attacco rapido, rilascio lento: niente sfarfallio
+        self.pulse += (target - self.pulse) * (0.6 if target > self.pulse else 0.15)
+
+        if self.muted_var.get() != state.muted:
+            self.muted_var.set(state.muted)
+        s = config.UI_SIZE
+        base, top = s * 0.2, s / 2 - 2  # -2: spazio per il bordo del muto
+        r = base + (top - base) * self.pulse
+        c = s / 2
+        self.canvas.coords(self.circle, c - r, c - r, c + r, c + r)
+        self.canvas.itemconfig(self.circle, fill=self.color,
+                               outline="#888888" if state.muted else "", width=2)
+        self.root.after(33, self._tick)
 
     def run(self):
         self.root.mainloop()

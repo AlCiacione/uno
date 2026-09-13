@@ -5,10 +5,15 @@ stop_event = threading.Event()        # interrompi tutto (barge-in / arresto)
 processing_lock = threading.Lock()    # un ciclo di interazione alla volta
 
 audio_queue = queue.Queue()           # chunk audio grezzi dal microfono
-tts_queue = queue.Queue(maxsize=3)    # elementi (testo, done_event|None)
+tts_queue = queue.Queue(maxsize=3)    # frasi in attesa di riproduzione (formato: vedi tts.py)
 
 restart_mutex = threading.Lock()
 restart_scheduled = False
+
+muted = False                         # menu UI: silenzia voce e suoni
+mic_level = 0.0                       # RMS dell'ultimo blocco microfono (pallino pulsante)
+tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodotto
+timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
 
 ui_app = None
 _ui_status_queue = queue.Queue(maxsize=16)

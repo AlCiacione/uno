@@ -4,12 +4,12 @@ warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 import threading
-import winsound
+import time
 
 from pynput import keyboard
 
 from . import config
-from .audio import tts, vad
+from .audio import earcon, tts, vad
 from .audio.whisper import transcribe_audio
 from .core import state
 from .llm.groq_client import query_llm_stream
@@ -17,18 +17,33 @@ from .logging_setup import logger
 from .ui.status_ui import StatusUI
 
 
+def _log_latency():
+    """Una riga per ciclo: tempi misurati dalla fine del parlato dell'utente."""
+    t = state.timing
+
+    def rel(key):
+        return f"{t[key] - t['fine_parlato']:.2f}s" if key in t else "n/d"
+
+    logger.info(f"LATENZA stt={rel('stt')} primo_chunk_llm={rel('primo_chunk_llm')} "
+                f"primo_audio={rel('primo_audio')} "
+                f"attesa_sintesi_max={t.get('attesa_sintesi_max', 0.0):.2f}s")
+
+
 def run_interaction_cycle():
-    """beep -> ascolto (VAD) -> trascrizione -> risposta LLM in streaming verso il TTS."""
+    """earcon -> ascolto (VAD) -> trascrizione -> risposta LLM in streaming verso il TTS."""
     state.stop_event.clear()
     tts.drain_pending()
 
     with state.processing_lock:
+        state.timing.clear()
         speech_enqueued = False
         try:
-            winsound.Beep(1200, 150)
+            earcon.play("ascolto")
+            # ponytail: il microfono potrebbe captare l'inizio del suono; se il VAD scatta a vuoto, ritardare l'ascolto di ~100 ms
             state.set_status(config.UI_COLOR_LISTEN)
             tts.prewarm()  # scalda DNS/TLS verso Edge mentre l'utente parla
             audio_array = vad.record_with_vad()
+            state.timing["fine_parlato"] = time.perf_counter()
 
             if state.stop_event.is_set() or len(audio_array) < config.SAMPLE_RATE * 0.3:
                 return
@@ -37,11 +52,13 @@ def run_interaction_cycle():
             user_text = transcribe_audio(audio_array)
             if not user_text or state.stop_event.is_set():
                 return
+            state.timing["stt"] = time.perf_counter()
 
             for sentence in query_llm_stream(user_text):
+                state.timing.setdefault("primo_chunk_llm", time.perf_counter())
                 if state.stop_event.is_set():
                     break
-                state.tts_queue.put((sentence, None))
+                tts.say(sentence)
                 speech_enqueued = True
 
         except Exception as e:
@@ -51,11 +68,13 @@ def run_interaction_cycle():
             if speech_enqueued:
                 flush_done = threading.Event()
                 try:
-                    state.tts_queue.put((None, flush_done), timeout=2.0)
+                    state.tts_queue.put((None, None, flush_done), timeout=2.0)
                     if not state.stop_event.is_set():
                         flush_done.wait(timeout=60.0)
                 except Exception:
                     pass
+            if "stt" in state.timing:
+                _log_latency()
 
 
 def _barge_in_restart():
@@ -76,15 +95,14 @@ def on_hotkey_trigger():
     if state.processing_lock.locked():
         state.stop_event.set()
         tts.drain_pending()
-        winsound.Beep(300, 150)
+        earcon.play("barge")
         threading.Thread(target=_barge_in_restart, daemon=True).start()
     else:
         threading.Thread(target=run_interaction_cycle, daemon=True).start()
 
 
 def start_background_listeners():
-    winsound.Beep(1000, 100)
-    winsound.Beep(1500, 150)
+    earcon.play("avvio")
     with keyboard.GlobalHotKeys({config.HOTKEY_PRIMARY: on_hotkey_trigger,
                                   config.HOTKEY_SECONDARY: on_hotkey_trigger}) as listener:
         listener.join()

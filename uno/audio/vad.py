@@ -23,6 +23,7 @@ _capturing = threading.Event()
 
 
 def _audio_callback(indata, frames, time_info, status):
+    state.mic_level = float(np.sqrt(np.mean(indata * indata)))  # pallino pulsante
     if _capturing.is_set() and not state.stop_event.is_set():
         state.audio_queue.put(indata.copy())
 

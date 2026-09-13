@@ -1,9 +1,6 @@
 import re
 
-try:
-    from num2words import num2words
-except ImportError:
-    num2words = None
+from num2words import num2words
 
 from . import config
 
@@ -73,8 +70,6 @@ def _time_to_words(match):
 
 def _number_to_words(match):
     raw = match.group(0)
-    if num2words is None:
-        return raw
     normalized = raw.replace('.', '').replace(',', '.') if ',' in raw else raw
     try:
         value = float(normalized)

@@ -10,6 +10,10 @@ def demo():
     assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("dir; del x")
     assert run_sandbox_terminal("") == "ERRORE: comando vuoto."
     assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("bogus")
+    # Fuga dalla sandbox: path assoluti, UNC e ~ (quest'ultimo bloccato prima).
+    assert "fuori dalla sandbox" in run_sandbox_terminal("type \\Windows\\win.ini")
+    assert "fuori dalla sandbox" in run_sandbox_terminal("copy a.txt \\\\srv\\s")
+    assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("type ~\\.ssh\\id_rsa")
     print("ok")
 
 

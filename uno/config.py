@@ -36,7 +36,10 @@ LLM_TEMPERATURE = 0.7
 LLM_TOP_P = 0.85
 LLM_MAX_TOKENS = 1024
 MAX_HISTORY_TURNS = 6
-REQUEST_TIMEOUT = 30
+# Tetto d'attesa per chiamata: un assistente vocale non puo' stare zitto 30s.
+# I timeout non vengono ritentati (vedi _create_completion), quindi questo e'
+# anche il silenzio massimo. 20s lascia respiro ai modelli con reasoning alto.
+REQUEST_TIMEOUT = 20
 MAX_RETRIES = 2
 MAX_TOOL_HOPS = 4
 
@@ -62,15 +65,24 @@ RECORD_MAX_WAIT_SECONDS = 12
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
 # --- Audio: Edge TTS (voci neural it-IT) + DSP voce sintetica ---
-EDGE_VOICE = "it-IT-IsabellaNeural"   # alt: it-IT-ElsaNeural (f), it-IT-DiegoNeural (m)
-EDGE_RATE = "+10%"                     # prosodia piu' svelta, erede del vecchio speed 1.2
+# JARVIS femminile (stile FRIDAY): Elsa e' la voce it-IT piu' composta e
+# controllata. Isabella e' piu' calda/espressiva, Diego e Giuseppe sono maschili.
+EDGE_VOICE = "it-IT-ElsaNeural"
+EDGE_RATE = "+8%"                      # ritmo misurato e autorevole (alza per piu' brio)
+EDGE_VOLUME = "+0%"                    # presenza: +5%/+10% per una voce piu' ferma
+EDGE_PITCH = "-8Hz"                    # registro piu' basso = calma e controllo (range ~ -50/+50)
 EDGE_SAMPLE_RATE = 24000              # frequenza nativa dei chunk MP3 restituiti da Edge
 EDGE_CONNECT_TIMEOUT = 5              # apertura connessione: fallire in fretta se la rete e' giu'
 EDGE_RECEIVE_TIMEOUT = 30
-DSP_CARRIER_FREQ = 58.0
-DSP_MOD_DEPTH = 0.08
-DSP_DELAY_MS = 18.0
-DSP_DECAY = 0.06
+# Timbro androide: voce morbida con un velo elettronico. Saturazione appena
+# percettibile (drive 1.1) + un vibrato lento a ~6 Hz (caldo, non umano,
+# ma non robotico) + un eco spaziale leggero (24 ms, -22 dB). Alza
+# DSP_MOD_DEPTH/DSP_DECAY per piu' roboticità, DSP_DRIVE per il graffio.
+DSP_DRIVE = 1.1
+DSP_CARRIER_FREQ = 6.0
+DSP_MOD_DEPTH = 0.04
+DSP_DELAY_MS = 24.0
+DSP_DECAY = 0.08
 
 # --- Tool ---
 DEFAULT_CITY = "Venezia"
@@ -91,8 +103,10 @@ SANDBOX_ALLOWED_COMMANDS = {"dir", "type", "echo", "copy", "move", "del", "mkdir
                              "rmdir", "findstr", "more", "cd", "ren", "cls", "where"}
 # Backtick, parentesi e quote sono vietati: senza di essi -Command non puo'
 # annidare cmdlet (es. "dir (iex 'calc')") e la whitelist sul primo token regge.
+# '~' vietato perche' os.path.join non lo espande: il confinamento path in
+# run_sandbox_terminal non lo vedrebbe, ma PowerShell lo espanderebbe alla home.
 SANDBOX_FORBIDDEN_CHARS = ["&", "|", ";", ">", "<", "%", "$", "..", ":\\", ":/",
-                            "`", "(", ")", "{", "}", "[", "]", "'", '"']
+                            "`", "(", ")", "{", "}", "[", "]", "'", '"', "~"]
 SANDBOX_DESTRUCTIVE_COMMANDS = {"del", "rmdir"}
 
 # --- Hotkey e UI ---

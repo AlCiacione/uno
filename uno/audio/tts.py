@@ -35,6 +35,7 @@ async def _synth_coro(text):
     if _connector is None or _connector.closed:
         _connector = aiohttp.TCPConnector(limit=4, ttl_dns_cache=300, keepalive_timeout=30)
     comm = edge_tts.Communicate(text, config.EDGE_VOICE, rate=config.EDGE_RATE,
+                                volume=config.EDGE_VOLUME, pitch=config.EDGE_PITCH,
                                 connector=_connector,
                                 connect_timeout=config.EDGE_CONNECT_TIMEOUT,
                                 receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
@@ -63,14 +64,14 @@ def _log_prewarm_error(fut):
         logger.debug(f"Prewarm TTS fallito: {exc}")
 
 
-def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay):
+def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay, drive):
     if len(audio) == 0:
         return audio
     data = audio.astype(np.float32) / 32768.0
     t = np.arange(len(data)) / sample_rate
-    # Compressione morbida e modulazione minima per un timbro metallico,
-    # mantenendo intelligibilita e naturalezza della voce.
-    data = np.tanh(data * 1.35) / np.tanh(1.35)
+    # Saturazione morbida (armoniche dispari = timbro metallico) + AM a bassa
+    # profondita' + comb corto, mantenendo intelligibilita' della voce.
+    data = np.tanh(data * drive) / np.tanh(drive)
     data = data * ((1.0 - mod_depth) + mod_depth * np.sin(2.0 * np.pi * carrier_freq * t))
     delay_samples = int((delay_ms / 1000.0) * sample_rate)
     if delay_samples < len(data):
@@ -86,14 +87,15 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
 def _synthesize(text):
     mp3 = _synth_mp3(text)
     if not mp3:
-        return
+        return None
     decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
                                nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
     pcm = np.array(decoded.samples, dtype=np.int16)
     if len(pcm) == 0:
-        return
-    yield _apply_spaceship_effect(pcm, config.EDGE_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
-                                  config.DSP_MOD_DEPTH, config.DSP_DELAY_MS, config.DSP_DECAY)
+        return None
+    return _apply_spaceship_effect(pcm, config.EDGE_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
+                                   config.DSP_MOD_DEPTH, config.DSP_DELAY_MS, config.DSP_DECAY,
+                                   config.DSP_DRIVE)
 
 
 def speak_blocking(text):
@@ -117,33 +119,22 @@ def drain_pending():
             done.set()
 
 
-def _worker():
+def _worker(stream):
     try:
-        stream = sd.OutputStream(samplerate=config.EDGE_SAMPLE_RATE, channels=1, dtype='int16')
-        stream.start()
-    except Exception as e:
-        logger.error(f"Errore apertura stream TTS: {e}")
-        return
-    try:
-        while not state.shutdown_event.is_set():
+        while True:
             try:
                 text, done = state.tts_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
-            if text is None:
-                if done is not None:
-                    done.set()
-                continue
-            if state.stop_event.is_set():
+            if text is None or state.stop_event.is_set():
                 if done is not None:
                     done.set()
                 continue
             try:
-                for chunk in _synthesize(text):
-                    if state.stop_event.is_set():
-                        break
-                    # Scrittura a blocchi da 0.1 s: rende il barge-in reattivo
-                    # anche a meta' frase (stream.write blocca tutto il buffer).
+                chunk = _synthesize(text)
+                if chunk is not None:
+                    # Scrittura a blocchi da 0.1 s: barge-in reattivo anche a
+                    # meta' frase (stream.write blocca tutto il buffer).
                     block = config.EDGE_SAMPLE_RATE // 10
                     for i in range(0, len(chunk), block):
                         if state.stop_event.is_set():
@@ -162,5 +153,7 @@ def _worker():
 
 
 def start_worker():
-    """Avvia il worker TTS persistente (una sola volta, da main())."""
-    threading.Thread(target=_worker, daemon=True).start()
+    """Apre lo stream di uscita e avvia il worker TTS persistente (una volta, da main())."""
+    stream = sd.OutputStream(samplerate=config.EDGE_SAMPLE_RATE, channels=1, dtype='int16')
+    stream.start()  # fallisce subito, invece di appendere ogni ciclo, se manca l'audio
+    threading.Thread(target=_worker, args=(stream,), daemon=True).start()

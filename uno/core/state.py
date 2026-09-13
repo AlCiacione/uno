@@ -2,7 +2,6 @@ import queue
 import threading
 
 stop_event = threading.Event()        # interrompi tutto (barge-in / arresto)
-shutdown_event = threading.Event()    # chiudi il worker TTS
 processing_lock = threading.Lock()    # un ciclo di interazione alla volta
 
 audio_queue = queue.Queue()           # chunk audio grezzi dal microfono

@@ -3,9 +3,8 @@ import re
 import threading
 import time
 import winsound
-from dataclasses import dataclass
 
-from openai import APIError
+from openai import APIError, APITimeoutError
 
 from .. import config, providers
 from ..core import state
@@ -21,19 +20,12 @@ _SENTENCE_END_RE = re.compile(r'[.!?\n]\s*$')
 _SOFT_BREAK_RE = re.compile(r'[,:;]\s*$')
 
 
-@dataclass
-class StreamResult:
-    """Esito di una singola chiamata in streaming."""
-    tool_calls: list | None = None
-    full_reply: str = ""
-
-
 def _select_provider(user_text):
     """Coding pesante -> DeepSeek (nessun tetto giornaliero); il resto -> Groq."""
-    if is_coding_request(user_text) and providers.deepseek is not None:
+    coding = is_coding_request(user_text)
+    if coding and providers.deepseek is not None:
         return providers.deepseek, config.DEEPSEEK_MODEL, {}
-    effort = config.GROQ_REASONING_EFFORT_COMPLEX if is_coding_request(user_text) \
-        else config.GROQ_REASONING_EFFORT_SIMPLE
+    effort = config.GROQ_REASONING_EFFORT_COMPLEX if coding else config.GROQ_REASONING_EFFORT_SIMPLE
     return providers.groq, config.GROQ_MODEL, {"reasoning_effort": effort,
                                                 "reasoning_format": config.GROQ_REASONING_FORMAT}
 
@@ -43,6 +35,9 @@ def _create_completion(client, extra_body, **kwargs):
     for attempt in range(config.MAX_RETRIES + 1):
         try:
             return client.chat.completions.create(extra_body=extra_body or None, **kwargs)
+        except APITimeoutError:
+            # Gia' atteso REQUEST_TIMEOUT: ritentare raddoppia solo il silenzio.
+            raise
         except APIError as e:
             last_err = e
             # Su 429 (rate limit / quota esaurita) inutile attendere il backoff
@@ -54,7 +49,7 @@ def _create_completion(client, extra_body, **kwargs):
     # Fallback reattivo su Groq: se gpt-oss-120b va in 429, passa a Qwen 27B (bucket separato)
     if (getattr(last_err, "status_code", None) == 429
             and client == providers.groq
-            and getattr(config, "GROQ_MODEL_FALLBACK", None)
+            and config.GROQ_MODEL_FALLBACK
             and kwargs.get("model") != config.GROQ_MODEL_FALLBACK):
         fallback_model = config.GROQ_MODEL_FALLBACK
         logger.warning(
@@ -85,7 +80,7 @@ def _is_flushable(sentence):
 
 def _stream_and_speak(client, model, extra, use_tools):
     """Una chiamata in streaming: yield di ogni frase pronta per il TTS,
-    restituisce (via StopIteration) lo StreamResult con tool_calls / full_reply."""
+    restituisce (via StopIteration) la coppia (tool_calls, full_reply)."""
     stream = _create_completion(
         client=client, extra_body=extra, model=model, messages=history.messages,
         tools=TOOLS_SCHEMA if use_tools else None,
@@ -139,14 +134,12 @@ def _stream_and_speak(client, model, extra, use_tools):
         if cleaned:
             yield cleaned
 
-    return StreamResult(
-        tool_calls=[
-            {"id": v["id"] or f"call_{i}", "type": "function",
-             "function": {"name": v["name"], "arguments": v["arguments"]}}
-            for i, v in tool_calls_acc.items()
-        ] or None,
-        full_reply=full_reply,
-    )
+    tool_calls = [
+        {"id": v["id"] or f"call_{i}", "type": "function",
+         "function": {"name": v["name"], "arguments": v["arguments"]}}
+        for i, v in tool_calls_acc.items()
+    ] or None
+    return tool_calls, full_reply
 
 
 def _run_tool_calls(tool_calls, content):
@@ -191,14 +184,14 @@ def query_llm_stream(user_text):
         for _ in range(config.MAX_TOOL_HOPS):
             if state.stop_event.is_set():
                 return
-            result = yield from _stream_and_speak(client, model, extra, use_tools=True)
+            tool_calls, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=True)
             if state.stop_event.is_set():
                 return
 
-            if not result.tool_calls:
-                _finalize_reply(result.full_reply)
+            if not tool_calls:
+                _finalize_reply(full_reply)
                 return
-            _run_tool_calls(result.tool_calls, result.full_reply)
+            _run_tool_calls(tool_calls, full_reply)
             if state.stop_event.is_set():
                 return
 
@@ -206,10 +199,10 @@ def query_llm_stream(user_text):
         # messaggio 'tool' orfano (senza tool_call_id) che alcune API rifiutano.
         history.add_user("Limite di chiamate strumenti raggiunto: "
                          "rispondi ora con le informazioni che hai gia'.")
-        result = yield from _stream_and_speak(client, model, extra, use_tools=False)
+        _, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=False)
         if state.stop_event.is_set():
             return
-        _finalize_reply(result.full_reply)
+        _finalize_reply(full_reply)
 
     except Exception as e:
         logger.error(f"Errore LLM: {e}")

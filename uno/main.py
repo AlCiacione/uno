@@ -1,4 +1,7 @@
-from . import boot  # noqa: F401  -- deve restare il primo import (setup DLL CUDA Windows)
+import warnings
+
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", category=FutureWarning)
 
 import threading
 import winsound
@@ -13,10 +16,8 @@ from .llm.groq_client import query_llm_stream
 from .logging_setup import logger
 from .ui.status_ui import StatusUI
 
-ui_app = None
 
-
-def run_interaction_cycle(is_auto=False):
+def run_interaction_cycle():
     """beep -> ascolto (VAD) -> trascrizione -> risposta LLM in streaming verso il TTS."""
     state.stop_event.clear()
     tts.drain_pending()
@@ -24,7 +25,7 @@ def run_interaction_cycle(is_auto=False):
     with state.processing_lock:
         speech_enqueued = False
         try:
-            winsound.Beep(800, 100) if is_auto else winsound.Beep(1200, 150)
+            winsound.Beep(1200, 150)
             state.set_status(config.UI_COLOR_LISTEN)
             tts.prewarm()  # scalda DNS/TLS verso Edge mentre l'utente parla
             audio_array = vad.record_with_vad()
@@ -90,13 +91,11 @@ def start_background_listeners():
 
 
 def main():
-    global ui_app
     vad.start_audio_stream()
     tts.start_worker()
-    ui_app = StatusUI()
-    state.ui_app = ui_app
+    state.ui_app = StatusUI()
     threading.Thread(target=start_background_listeners, daemon=True).start()
-    ui_app.run()
+    state.ui_app.run()
 
 
 if __name__ == "__main__":

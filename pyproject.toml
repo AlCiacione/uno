@@ -26,13 +26,15 @@ uno-2-0 = "uno.main:main"
 requires = ["uv_build>=0.12.13,<0.13.0"]
 build-backend = "uv_build"
 
+# Silero VAD gira su CPU e Whisper sta su Groq: nessuna CUDA. L'indice CPU
+# porta torch da ~2,9 GB a ~200 MB. Serve un `uv sync` per applicarlo.
 [tool.uv.sources]
-torch = { index = "pytorch-cu130" }
-torchaudio = { index = "pytorch-cu130" }
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
 
 [[tool.uv.index]]
-name = "pytorch-cu130"
-url = "https://download.pytorch.org/whl/cu130"
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv.build-backend]

@@ -18,11 +18,8 @@ class ConversationManager:
             msg["tool_calls"] = tool_calls
         self.messages.append(msg)
 
-    def add_tool_result(self, content, tool_call_id=None):
-        msg = {"role": "tool", "content": content}
-        if tool_call_id:
-            msg["tool_call_id"] = tool_call_id
-        self.messages.append(msg)
+    def add_tool_result(self, content, tool_call_id):
+        self.messages.append({"role": "tool", "content": content, "tool_call_id": tool_call_id})
 
     def drop_last_if_user(self):
         if self.messages and self.messages[-1]["role"] == "user":

@@ -10,6 +10,7 @@ from .pcm import to_pcm16
 
 
 def _to_wav_bytes(audio_array, sample_rate=config.SAMPLE_RATE):
+    """float32 mono -> buffer WAV in memoria (mai su disco), pronto per l'upload."""
     pcm16 = to_pcm16(audio_array)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -22,6 +23,7 @@ def _to_wav_bytes(audio_array, sample_rate=config.SAMPLE_RATE):
 
 
 def transcribe_audio(audio_array):
+    """Invia l'audio a Whisper (Groq) e ritorna il testo, None se vuoto o in errore."""
     if len(audio_array) == 0:
         return None
     try:

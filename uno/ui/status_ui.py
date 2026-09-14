@@ -40,16 +40,20 @@ class StatusUI:
         self._tick()
 
     def _popup(self, event):
+        """Mostra il menu contestuale (tasto destro) e lo richiude in modo pulito."""
         try:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.menu.grab_release()
 
     def _quit(self):
+        """Voce di menu 'Esci'."""
         self.root.destroy()
         os._exit(0)  # il listener degli hotkey blocca: serve l'uscita dura
 
     def _tick(self):
+        """Loop UI a ~30fps (after 33ms): aggiorna colore/raggio del pallino
+        leggendo lo stato condiviso, poi si ri-schedula da solo."""
         for color in state.poll_status():
             self.color = color
         if self.color == config.UI_COLOR_LISTEN:
@@ -59,7 +63,8 @@ class StatusUI:
         else:
             target = 0.0
         target = min(1.0, target * config.UI_PULSE_GAIN)
-        # attacco rapido, rilascio lento: niente sfarfallio
+        # Smoothing esponenziale: attacco rapido (0.6), rilascio lento (0.15)
+        # verso il target ad ogni tick, cosi' il raggio non sfarfalla a scatti.
         self.pulse += (target - self.pulse) * (0.6 if target > self.pulse else 0.15)
 
         if self.muted_var.get() != state.muted:
@@ -74,4 +79,5 @@ class StatusUI:
         self.root.after(33, self._tick)
 
     def run(self):
+        """Avvia il mainloop Tkinter (bloccante, thread principale)."""
         self.root.mainloop()

@@ -45,6 +45,8 @@ _CALC_FUNCS = {
 
 
 def _calc_eval(node):
+    """Valuta ricorsivamente un nodo AST gia' parsato, ammettendo solo numeri,
+    i pochi operatori/funzioni sopra elencati: niente eval() su stringa grezza."""
     if isinstance(node, ast.Expression):
         return _calc_eval(node.body)
     if isinstance(node, ast.Constant):
@@ -66,6 +68,7 @@ def _calc_eval(node):
 
 
 def calculate(expression):
+    """Tool LLM: valuta un'espressione aritmetica in modo sicuro (via _calc_eval)."""
     if len(expression) > 200:
         return "Espressione non valida: troppo lunga."
     try:
@@ -81,6 +84,7 @@ def calculate(expression):
 
 # --- Wolfram Alpha -----------------------------------------------------
 def wolfram_alpha(query):
+    """Tool LLM: interroga Wolfram Alpha (calcoli avanzati, conversioni, dati fattuali)."""
     query = (query or "").strip()
     if not query:
         return "Errore: query Wolfram Alpha mancante."
@@ -100,6 +104,7 @@ def wolfram_alpha(query):
 
 # --- Data/ora, meteo, ricerca web --------------------------------------
 def get_datetime():
+    """Tool LLM: data e ora correnti reali, in italiano."""
     now = datetime.now()
     giorni = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
     return f"Oggi è {giorni[now.weekday()]} {now.strftime('%d/%m/%Y')}, sono le {now.strftime('%H:%M')}."
@@ -126,6 +131,7 @@ def _weather(city, bucket):
 
 
 def get_weather(city=config.DEFAULT_CITY):
+    """Tool LLM: meteo attuale per una citta' (delega a _weather, con cache a 10 minuti)."""
     try:
         return _weather(city, int(time.time() // 600))
     except Exception as e:
@@ -133,6 +139,7 @@ def get_weather(city=config.DEFAULT_CITY):
 
 
 def search_web(query):
+    """Tool LLM: ricerca web via Tavily; la risposta e' incorniciata come dati non fidati."""
     if not config.TAVILY_API_KEY:
         return "Errore: Chiave API Tavily non configurata (TAVILY_API_KEY)."
     try:
@@ -151,6 +158,7 @@ def search_web(query):
 
 # --- App locali e URL ----------------------------------------------------
 def open_app(app_name):
+    """Tool LLM: avvia un'app desktop locale, solo se in whitelist config.APP_ALIASES."""
     if not app_name or not app_name.strip():
         return "Errore: nome applicazione mancante."
     key = app_name.strip().lower()
@@ -166,6 +174,7 @@ def open_app(app_name):
 
 
 def open_url(url):
+    """Tool LLM: apre un URL nel browser predefinito, dopo normalizzazione e validazione."""
     url = (url or "").strip()
     if not url:
         return "Errore: URL mancante."
@@ -200,6 +209,8 @@ def _ask_voice_confirmation(prompt):
 
 # --- File nella sandbox locale --------------------------------------------
 def manage_sandbox_file(action, filename="", content=""):
+    """Tool LLM: list/create/modify/overwrite/read/delete su file confinati a SANDBOX_DIR
+    (ogni path e' risolto e verificato di stare sotto la sandbox); 'delete' chiede conferma vocale."""
     try:
         if action == "list":
             files = os.listdir(config.SANDBOX_DIR)
@@ -251,6 +262,8 @@ def manage_sandbox_file(action, filename="", content=""):
 
 # --- Terminale PowerShell in sandbox (whitelist) --------------------------
 def run_sandbox_terminal(command):
+    """Tool LLM: esegue UN comando PowerShell whitelisted nella sandbox (niente concatenazioni,
+    niente caratteri vietati, ogni argomento-percorso confinato); comandi distruttivi chiedono conferma vocale."""
     if "\n" in command or "\r" in command:
         return "ERRORE: comando multi-riga vietato."
     for pattern in config.SANDBOX_FORBIDDEN_CHARS:
@@ -306,6 +319,7 @@ def run_sandbox_terminal(command):
 # --- Promemoria: timer e fine processo ------------------------------------
 # ponytail: promemoria solo in memoria, persi al riavvio; persistenza su file se servira'
 def _avvisa(frase):
+    """Suona un earcon e legge 'frase' ad alta voce; usata dal thread/timer di promemoria."""
     try:
         from ..audio import earcon, tts
         earcon.play("promemoria")
@@ -315,12 +329,14 @@ def _avvisa(frase):
 
 
 def _processo_attivo(nome):
+    """True se 'nome' (es. 'fluent.exe') compare nell'elenco processi via tasklist."""
     out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {nome}", "/NH", "/FO", "CSV"],
                          capture_output=True, text=True, timeout=10).stdout
     return f'"{nome}"'.lower() in out.lower()  # output localizzato: cerco solo il nome quotato
 
 
 def _attendi_fine(nome, frase):
+    """In un thread separato: polla finche' il processo 'nome' non termina, poi avvisa."""
     while True:
         time.sleep(config.PROMEMORIA_POLL_SECONDS)
         try:
@@ -332,6 +348,8 @@ def _attendi_fine(nome, frase):
 
 
 def promemoria(azione, valore="", testo=""):
+    """Tool LLM: 'timer' avvisa dopo N minuti (threading.Timer), 'processo' avvisa quando
+    un eseguibile termina (thread che polla _processo_attivo via _attendi_fine)."""
     valore, testo = str(valore).strip(), (testo or "").strip()
     if azione == "timer":
         try:
@@ -382,6 +400,8 @@ _PS_SCREENSHOT = (
 
 
 def _appunti():
+    """Legge il testo degli appunti passando dal main thread Tk (richiesto da Tk),
+    con timeout; il contenuto e' incorniciato come dati non fidati."""
     if state.ui_app is None:
         return "Errore: appunti non disponibili senza interfaccia."
     esito, pronto = {}, threading.Event()
@@ -404,6 +424,7 @@ def _appunti():
 
 
 def _cattura_schermo():
+    """Esegue lo script PowerShell _PS_SCREENSHOT in un file temp e ne ritorna i byte JPEG."""
     fd, path = tempfile.mkstemp(suffix=".jpg")
     os.close(fd)
     try:
@@ -424,6 +445,8 @@ def _cattura_schermo():
 
 
 def _schermo(domanda):
+    """Cattura lo schermo e lo fa descrivere da un modello vision (Groq o DeepSeek);
+    la risposta e' incorniciata come dati non fidati."""
     try:
         data_url = "data:image/jpeg;base64," + base64.b64encode(_cattura_schermo()).decode()
     except Exception as e:
@@ -453,6 +476,7 @@ def _schermo(domanda):
 
 
 def pc(azione, domanda=""):
+    """Tool LLM: tasti multimediali/volume (via pynput), lettura appunti, descrizione schermo."""
     if azione in _MEDIA_KEYS:
         from pynput.keyboard import Controller, Key
         kb, tasto = Controller(), getattr(Key, _MEDIA_KEYS[azione])
@@ -499,6 +523,8 @@ def _memoria_salva(fatti):
 
 
 def memoria(azione, fatto=""):
+    """Tool LLM: 'ricorda' aggiunge un fatto (dedup case-insensitive, cap a MEMORIA_MAX_FATTI),
+    'dimentica' rimuove i fatti che contengono la sottostringa data."""
     fatto = " ".join(str(fatto or "").split())  # niente a-capo: il fatto finisce nel system prompt
     if azione not in ("ricorda", "dimentica"):
         return "Errore: azione deve essere 'ricorda' o 'dimentica'."
@@ -539,6 +565,8 @@ def memoria_prompt():
 
 
 # --- Registro strumenti: dispatch + schema per l'LLM ----------------------
+# AVAILABLE_TOOLS: tabella di dispatch Python (nome -> funzione) usata per eseguire
+# la tool call scelta dall'LLM.
 AVAILABLE_TOOLS = {
     'get_weather': get_weather,
     'search_web': search_web,
@@ -554,6 +582,9 @@ AVAILABLE_TOOLS = {
     'memoria': memoria,
 }
 
+# TOOLS_SCHEMA: schema JSON (formato OpenAI-compatibile) inviato all'LLM perche' sappia
+# quali tool esistono e come chiamarli; le stringhe "description"/"enum" qui dentro
+# sono lette dal modello, non sono commenti - non toccarle nel loro contenuto.
 TOOLS_SCHEMA = [
     {
         "type": "function",

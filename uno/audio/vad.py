@@ -25,6 +25,8 @@ _capturing = threading.Event()
 
 
 def _audio_callback(indata, frames, time_info, status):
+    """Callback di sounddevice (thread audio dedicato): aggiorna sempre il
+    livello per la UI, ma accoda i campioni solo mentre si registra."""
     state.mic_level = float(np.sqrt(np.mean(indata * indata)))  # pallino pulsante
     if _capturing.is_set() and not state.stop_event.is_set():
         state.audio_queue.put(indata.copy())
@@ -42,12 +44,15 @@ def start_audio_stream():
 
 def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
                      max_wait_seconds=config.RECORD_MAX_WAIT_SECONDS):
-    """Registra fino a 'silence_duration' di silenzio dopo l'inizio parola."""
+    """Registra fino a 'silence_duration' di silenzio dopo l'inizio parola,
+    oppure fino a 'max_wait_seconds' se non parte mai. Ritorna il parlato
+    (float32 mono), tagliando via il silenzio finale accodato."""
     vad_model.reset_states()
     recorded_frames, pre_buffer, is_speaking, silence_chunks = [], deque(maxlen=5), False, 0
     chunks_for_silence = int((config.SAMPLE_RATE / 512) * silence_duration)
     start_time = time.time()
 
+    # Scarta eventuali campioni residui accumulati prima di questa chiamata.
     while not state.audio_queue.empty():
         try:
             state.audio_queue.get_nowait()

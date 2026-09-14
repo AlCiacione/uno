@@ -18,6 +18,7 @@ def _tone(f0, f1, ms, vol=1.0):
 
 
 def _pause(ms):
+    """Silenzio di 'ms' millisecondi, per spaziare i toni in un earcon composto."""
     return np.zeros(int(_SR * ms / 1000), dtype=np.float32)
 
 

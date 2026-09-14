@@ -19,6 +19,9 @@ class _Done(threading.Event):
 
 
 def demo():
+    """Esercita in sequenza drain_pending, fallback SAPI, ordine FIFO del
+    worker, speak_blocking e il flush di coda. Solleva AssertionError se
+    qualcosa non torna."""
     state.muted = True
     order = []
 

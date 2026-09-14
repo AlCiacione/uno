@@ -16,6 +16,7 @@ from .history import ConversationManager
 history = ConversationManager(config.SYSTEM_PROMPT)
 
 
+# --- Selezione provider ---------------------------------------------------
 def _select_provider(user_text):
     """Coding pesante -> DeepSeek (nessun tetto giornaliero); il resto -> Groq."""
     coding = is_coding_request(user_text)
@@ -26,7 +27,10 @@ def _select_provider(user_text):
                                                 "reasoning_format": config.GROQ_REASONING_FORMAT}
 
 
+# --- Completion con retry/fallback ----------------------------------------
 def _create_completion(client, extra_body, **kwargs):
+    """Chiamata non-streaming/streaming con retry su errori transitori e
+    fallback reattivo Groq -> modello di riserva su 429."""
     last_err = None
     for attempt in range(config.MAX_RETRIES + 1):
         try:
@@ -57,7 +61,10 @@ def _create_completion(client, extra_body, **kwargs):
     raise last_err
 
 
+# --- Parsing argomenti tool-call -------------------------------------------
 def _parse_tool_args(raw_args):
+    """Argomenti di una tool_call: JSON-decodificati se arrivano come stringa,
+    altrimenti passati cosi' come sono; mai un'eccezione verso il chiamante."""
     if isinstance(raw_args, str):
         try:
             return json.loads(raw_args) if raw_args.strip() else {}
@@ -66,6 +73,7 @@ def _parse_tool_args(raw_args):
     return raw_args if isinstance(raw_args, dict) else {}
 
 
+# --- Streaming verso il TTS -------------------------------------------------
 def _stream_and_speak(client, model, extra, use_tools):
     """Una chiamata in streaming: yield di ogni frase pronta per il TTS,
     restituisce (via StopIteration) la coppia (tool_calls, full_reply)."""
@@ -133,7 +141,10 @@ def _stream_and_speak(client, model, extra, use_tools):
     return tool_calls, full_reply
 
 
+# --- Esecuzione tool-call ----------------------------------------------------
 def _run_tool_calls(tool_calls, content):
+    """Esegue in sequenza le tool_calls richieste dal modello e accoda
+    ciascun risultato in history (mai un errore Python nudo verso il modello)."""
     history.add_assistant(content, tool_calls)
     for i, tc in enumerate(tool_calls):
         if state.stop_event.is_set():
@@ -158,12 +169,14 @@ def _run_tool_calls(tool_calls, content):
 
 
 def _finalize_reply(full_reply):
+    """Chiude un turno senza altre tool-call: salva la risposta in history/log e trimma."""
     if full_reply.strip():
         history.add_assistant(full_reply.strip())
         conv_logger.info(f"UNO: {full_reply.strip()}")
     history.trim()
 
 
+# --- Orchestrazione: routing + loop tool-call --------------------------------
 def query_llm_stream(user_text):
     """Routing provider + loop tool-call: generator di frasi TTS-ready."""
     client, model, extra = _select_provider(user_text)

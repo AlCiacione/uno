@@ -23,6 +23,7 @@ def _log_latency():
     t = state.timing
 
     def rel(key):
+        """Tempo trascorso da 'fine_parlato' a `key`, o 'n/d' se non misurato."""
         return f"{t[key] - t['fine_parlato']:.2f}s" if key in t else "n/d"
 
     logger.info(f"LATENZA stt={rel('stt')} primo_chunk_llm={rel('primo_chunk_llm')} "
@@ -30,6 +31,7 @@ def _log_latency():
                 f"attesa_sintesi_max={t.get('attesa_sintesi_max', 0.0):.2f}s")
 
 
+# --- Ciclo di interazione ---------------------------------------------------
 def run_interaction_cycle():
     """earcon -> ascolto (VAD) -> trascrizione -> risposta LLM in streaming verso il TTS."""
     state.stop_event.clear()
@@ -68,6 +70,8 @@ def run_interaction_cycle():
             logger.error(f"Ciclo fallito: {e}")
         finally:
             if speech_enqueued:
+                # Sentinella di flush: (None, None, evento) dice al worker TTS
+                # "hai finito la coda, sveglia chi aspetta" senza fermare il thread.
                 flush_done = threading.Event()
                 try:
                     state.tts_queue.put((None, None, flush_done), timeout=2.0)
@@ -79,7 +83,12 @@ def run_interaction_cycle():
                 _log_latency()
 
 
+# --- Barge-in ----------------------------------------------------------------
 def _barge_in_restart():
+    """Riavvia il ciclo dopo un'interruzione (barge-in). Il mutex+flag evita
+    che due hotkey ravvicinati schedulino due riavvii concorrenti; l'attesa
+    su processing_lock aspetta che il ciclo interrotto rilasci davvero prima
+    di ripartire."""
     with state.restart_mutex:
         if state.restart_scheduled:
             return
@@ -93,7 +102,11 @@ def _barge_in_restart():
             state.restart_scheduled = False
 
 
+# --- Hotkey e avvio ------------------------------------------------------------
 def on_hotkey_trigger():
+    """Callback hotkey: se un ciclo e' in corso lo interrompe (barge-in),
+    altrimenti ne avvia uno nuovo. Sempre in thread separato: l'hotkey
+    listener non deve mai bloccarsi."""
     if state.processing_lock.locked():
         state.stop_event.set()
         tts.drain_pending()
@@ -104,6 +117,7 @@ def on_hotkey_trigger():
 
 
 def start_background_listeners():
+    """Avvia il listener globale degli hotkey (thread separato, blocca su join)."""
     earcon.play("avvio")
     with keyboard.GlobalHotKeys({config.HOTKEY_PRIMARY: on_hotkey_trigger,
                                   config.HOTKEY_SECONDARY: on_hotkey_trigger}) as listener:
@@ -111,6 +125,8 @@ def start_background_listeners():
 
 
 def main():
+    """Avvia audio, TTS e UI di stato, poi l'hotkey listener in background;
+    il main thread resta sul mainloop Tkinter (deve girare sul thread principale)."""
     vad.start_audio_stream()
     tts.start_worker()
     state.ui_app = StatusUI()

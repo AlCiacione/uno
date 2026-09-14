@@ -32,6 +32,7 @@ _fallback_warned = False
 
 
 def _run_loop():
+    """Corpo del thread daemon che manda avanti _loop all'infinito."""
     asyncio.set_event_loop(_loop)
     _loop.run_forever()
 
@@ -39,7 +40,9 @@ def _run_loop():
 threading.Thread(target=_run_loop, daemon=True).start()
 
 
+# --- Sintesi Edge (online) -----------------------------------------------
 async def _synth_coro(text):
+    """Chiama Edge TTS e restituisce l'mp3 completo in memoria (nessuno streaming a valle)."""
     global _connector
     if _connector is None or _connector.closed:
         _connector = aiohttp.TCPConnector(limit=4, ttl_dns_cache=300, keepalive_timeout=30)
@@ -55,6 +58,7 @@ async def _synth_coro(text):
     return bytes(buf)
 
 
+# --- Fallback SAPI (offline) ----------------------------------------------
 # Voce SAPI it-IT se installata; testo e percorso passano via variabili
 # d'ambiente, mai interpolati nel comando.
 _PS_BASE = ["powershell", "-NonInteractive", "-NoProfile", "-Command"]
@@ -96,6 +100,7 @@ def prewarm():
 
 
 def _log_prewarm(fut, t0):
+    """Callback del prewarm: logga solo, non alimenta la coda TTS."""
     exc = fut.exception()
     if exc:
         logger.debug(f"Prewarm TTS fallito: {exc}")
@@ -103,7 +108,9 @@ def _log_prewarm(fut, t0):
         logger.debug(f"Prewarm TTS in {time.perf_counter() - t0:.2f}s")
 
 
+# --- Effetto DSP "astronave" ----------------------------------------------
 def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay, drive):
+    """Applica saturazione + AM + eco corta al PCM int16; ritorna PCM int16."""
     if len(audio) == 0:
         return audio
     data = audio.astype(np.float32) / 32768.0
@@ -123,9 +130,11 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
     return to_pcm16(data)
 
 
+# --- Attesa sintesi + effetto (usato dal worker) ---------------------------
 def _wait_pcm(text, fut):
     """Attende la sintesi gia' avviata da say(); None se interrotta. Se Edge
-    fallisce ripiega su SAPI. Aggiorna state.timing['attesa_sintesi_max']."""
+    fallisce ripiega su SAPI. Aggiorna state.timing['attesa_sintesi_max'].
+    Ritorna il PCM gia' passato dall'effetto DSP."""
     global _fallback_warned
     t0 = time.perf_counter()
     while not concurrent.futures.wait([fut], timeout=0.05).done:
@@ -155,6 +164,7 @@ def _wait_pcm(text, fut):
                                    config.DSP_DRIVE)
 
 
+# --- API pubblica della coda TTS -------------------------------------------
 def say(text, done=None, timeout=None):
     """Avvia subito la sintesi e accoda la frase; blocca solo se la coda e' piena."""
     fut = asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop)
@@ -188,8 +198,11 @@ def drain_pending():
             done.set()
 
 
+# --- Worker persistente e avvio ---------------------------------------------
 def _worker(stream):
-    # Coda: (testo, future della sintesi, evento done). (None, None, done) = flush.
+    """Loop del thread TTS: pesca dalla coda, sintetizza/attende e scrive sullo
+    stream audio. Coda: (testo, future della sintesi, evento done);
+    (None, None, done) = flush (nessuna sintesi, solo sblocca done)."""
     block = config.EDGE_SAMPLE_RATE // 10
     try:
         while True:

@@ -8,6 +8,7 @@ from . import config
 
 
 def _handler(path, fmt):
+    """Crea un RotatingFileHandler UTF-8 sul file dato, con il formato di riga passato."""
     h = RotatingFileHandler(path, maxBytes=config.LOG_MAX_BYTES,
                              backupCount=config.LOG_BACKUP_COUNT, encoding="utf-8")
     h.setFormatter(logging.Formatter(fmt))
@@ -18,6 +19,7 @@ _full_handler = _handler(config.LOG_FILE_FULL, "%(asctime)s [%(levelname)s] %(na
 
 
 def _channel_logger(name, path, fmt, level):
+    """Crea un logger dedicato che scrive sia sul proprio file sia sul log di debug completo."""
     lg = logging.getLogger(name)
     lg.setLevel(level)
     lg.addHandler(_handler(path, fmt))

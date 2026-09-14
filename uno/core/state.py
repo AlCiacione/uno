@@ -2,22 +2,27 @@
 import queue
 import threading
 
+# --- Flag ed eventi di controllo ---
 stop_event = threading.Event()        # interrompi tutto (barge-in / arresto)
 processing_lock = threading.Lock()    # un ciclo di interazione alla volta
 
+# --- Code tra i thread audio ---
 audio_queue = queue.Queue()           # chunk audio grezzi dal microfono
 tts_queue = queue.Queue(maxsize=3)    # frasi in attesa di riproduzione (formato: vedi tts.py)
 
+# --- Riavvio programmato ---
 restart_mutex = threading.Lock()
 restart_scheduled = False
 
+# --- Stato UI e metriche del ciclo corrente ---
 muted = False                         # menu UI: silenzia voce e suoni
 mic_level = 0.0                       # RMS dell'ultimo blocco microfono (pallino pulsante)
 tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodotto
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
 
-ui_app = None
-_ui_status_queue = queue.Queue(maxsize=16)
+# --- Pub-sub verso la UI Tkinter (thread-safe) ---
+ui_app = None                         # riferimento all'app UI, None finche' non e' avviata
+_ui_status_queue = queue.Queue(maxsize=16)   # colori di stato in attesa di essere applicati dal main thread
 
 
 def set_status(color_hex):

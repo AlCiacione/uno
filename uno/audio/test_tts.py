@@ -1,6 +1,10 @@
 """Self-check minimo: `python -m uno.audio.test_tts` dalla root del progetto.
 Muto (nessun suono), ma serve la rete per Edge."""
+import concurrent.futures as cf
 import threading
+from unittest import mock
+
+import numpy as np
 
 from uno.audio import tts
 from uno.core import state
@@ -35,6 +39,57 @@ def demo():
 
     # Voce di riserva: PCM non vuoto, senza riprodurlo.
     assert len(tts._sapi_pcm("Ciao, prova della voce di riserva.")) > 0
+
+    # Scelta della voce, chunk per chunk. Offline: _edge_pcm restituisce un
+    # array (audio Edge) o solleva; l'engine effettivamente usato viene
+    # registrato in `engines`. Copre: (1) NoAudioReceived su un chunk mentre
+    # Edge e' su -> retry Edge, niente switch di voce; (2) retry vuoto o rete
+    # giu -> SAPI agganciata per il resto della risposta (una voce sola).
+    _EDGE = np.ones(3, dtype=np.int16)
+    _EMPTY = np.zeros(0, dtype=np.int16)
+
+    def _play(n_chunks, edge_outcomes):
+        """Riproduce n_chunks. edge_outcomes: coda di esiti di _edge_pcm (array
+        o eccezione), consumata solo quando un chunk prova davvero Edge (i chunk
+        agganciati a SAPI non la toccano). Ritorna (motori usati, stato latch)."""
+        engines, seq = [], iter(edge_outcomes)
+
+        def fake_edge(_fut):
+            out = next(seq)
+            if isinstance(out, BaseException):
+                raise out
+            if len(out) > 0:  # audio vero = voce Edge; array vuoto non conta
+                engines.append("edge")
+            return out
+
+        def fake_sapi(_t):
+            engines.append("sapi")
+            return np.ones(2, dtype=np.int16)
+
+        tts.drain_pending()
+        with mock.patch.object(tts, "_edge_pcm", fake_edge), \
+             mock.patch.object(tts, "_sapi_pcm", fake_sapi), \
+             mock.patch.object(tts, "_synth_coro", lambda t: None), \
+             mock.patch.object(tts.asyncio, "run_coroutine_threadsafe", lambda coro, loop: None), \
+             mock.patch.object(tts, "_apply_spaceship_effect", lambda pcm, *a, **k: pcm):
+            for i in range(n_chunks):
+                tts._wait_pcm(f"c{i}", cf.Future())
+        return engines, tts._sapi_latched
+
+    # (1) primo chunk vuoto ma Edge su: il retry recupera -> resta Edge, niente latch.
+    eng, latched = _play(2, [NoAudioReceived(), _EDGE, _EDGE])
+    assert eng == ["edge", "edge"] and latched is False, (eng, latched)
+
+    # (2a) vuoto anche al retry -> SAPI + latch; il chunk dopo resta SAPI.
+    eng, latched = _play(2, [NoAudioReceived(), _EMPTY])
+    assert eng == ["sapi", "sapi"] and latched is True, (eng, latched)
+
+    # (2b) errore di rete vero -> SAPI + latch subito, senza retry.
+    eng, latched = _play(2, [OSError("rete giu")])
+    assert eng == ["sapi", "sapi"] and latched is True, (eng, latched)
+
+    tts.drain_pending()
+    assert tts._sapi_latched is False
 
     tts.start_worker()
     order.clear()

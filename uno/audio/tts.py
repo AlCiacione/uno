@@ -12,6 +12,7 @@ import wave
 
 import aiohttp
 import edge_tts
+from edge_tts.exceptions import NoAudioReceived
 import miniaudio
 import numpy as np
 import sounddevice as sd
@@ -29,6 +30,11 @@ from .pcm import to_pcm16
 _loop = asyncio.new_event_loop()
 _connector = None
 _fallback_warned = False
+# Voce agganciata a SAPI per il turno corrente: appena un chunk ripiega su
+# SAPI (Edge intermittente), il resto della risposta resta SAPI, cosi' non si
+# alternano due voci diverse sui chunk della stessa risposta. Si azzera a
+# inizio turno in drain_pending().
+_sapi_latched = False
 
 
 def _run_loop():
@@ -131,27 +137,68 @@ def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_m
 
 
 # --- Attesa sintesi + effetto (usato dal worker) ---------------------------
+def _edge_pcm(fut):
+    """Attende una sintesi Edge gia' avviata e ne decodifica l'mp3 in PCM
+    int16. Ritorna None se il turno viene interrotto; rilancia l'eccezione di
+    Edge (NoAudioReceived, errori di rete...) al chiamante."""
+    while not concurrent.futures.wait([fut], timeout=0.05).done:
+        if state.stop_event.is_set():
+            return None
+    mp3 = fut.result()
+    decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
+                               nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
+    return np.array(decoded.samples, dtype=np.int16)
+
+
+def _fallback_sapi(text, e):
+    """Passa alla voce SAPI e la aggancia per il resto della risposta, cosi'
+    non si alternano due voci sui chunk. Avvisa una volta sola per turno."""
+    global _fallback_warned, _sapi_latched
+    if not _fallback_warned:
+        logger.warning(f"Edge TTS non disponibile ({e!r}): uso la voce SAPI di riserva")
+        _fallback_warned = True
+    _sapi_latched = True
+    return _sapi_pcm(text)
+
+
 def _wait_pcm(text, fut):
     """Attende la sintesi gia' avviata da say(); None se interrotta. Se Edge
     fallisce ripiega su SAPI. Aggiorna state.timing['attesa_sintesi_max'].
     Ritorna il PCM gia' passato dall'effetto DSP."""
-    global _fallback_warned
     t0 = time.perf_counter()
-    while not concurrent.futures.wait([fut], timeout=0.05).done:
-        if state.stop_event.is_set():
-            return None
-    try:
-        mp3 = fut.result()
-        decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
-                                   nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
-        pcm = np.array(decoded.samples, dtype=np.int16)
-    except concurrent.futures.CancelledError:
-        return None
-    except Exception as e:
-        if not _fallback_warned:
-            logger.warning(f"Edge TTS non disponibile ({e!r}): uso la voce SAPI di riserva")
-            _fallback_warned = True
+    if _sapi_latched:
+        # Un chunk precedente di questo turno e' gia' ripiegato su SAPI: non
+        # ritentiamo Edge, cosi' l'intera risposta esce con una voce sola.
+        fut.cancel()
         pcm = _sapi_pcm(text)
+    else:
+        try:
+            pcm = _edge_pcm(fut)
+        except concurrent.futures.CancelledError:
+            return None
+        except NoAudioReceived:
+            # Edge e' raggiungibile ma QUESTA richiesta e' tornata senza audio:
+            # capita quando piu' sintesi girano in parallelo sullo stesso
+            # connettore. Non e' un guasto di rete: ritentiamo una volta con una
+            # richiesta fresca prima di cambiare voce, cosi' un vuoto transitorio
+            # non fa uscire un chunk con la voce di riserva mentre i vicini no.
+            try:
+                pcm = _edge_pcm(asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop))
+            except concurrent.futures.CancelledError:
+                return None
+            except Exception as e:
+                pcm = _fallback_sapi(text, e)
+            else:
+                if pcm is None:
+                    return None  # turno interrotto durante il retry
+                if len(pcm) == 0:
+                    pcm = _fallback_sapi(text, NoAudioReceived())  # vuoto anche al retry
+                else:
+                    logger.debug("Edge vuoto al primo colpo, recuperato al retry")
+        except Exception as e:
+            pcm = _fallback_sapi(text, e)
+        if pcm is None:
+            return None
     # La prima frase del ciclo e' gia' misurata da primo_audio: qui conta la
     # pausa tra una frase e l'altra.
     if "primo_audio" in state.timing:
@@ -186,7 +233,12 @@ def speak_blocking(text):
 
 
 def drain_pending():
-    """Scarta il TTS non ancora pronunciato (es. dopo un barge-in)."""
+    """Scarta il TTS non ancora pronunciato (es. dopo un barge-in). Chiamata a
+    inizio di ogni ciclo: qui si azzera anche l'aggancio della voce, cosi' il
+    turno nuovo riparte provando Edge."""
+    global _fallback_warned, _sapi_latched
+    _sapi_latched = False
+    _fallback_warned = False
     while True:
         try:
             _text, fut, done = state.tts_queue.get_nowait()

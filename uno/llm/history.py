@@ -1,3 +1,4 @@
+"""Cronologia dei messaggi con l'LLM: turni utente/assistente/tool, compattazione e trim."""
 from .. import config
 
 _TOOL_STUB = "[risultato non più in memoria]"

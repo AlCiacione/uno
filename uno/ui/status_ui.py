@@ -1,3 +1,4 @@
+"""Overlay Tkinter dell'interfaccia: pallino di stato sempre in primo piano."""
 import os
 import tkinter as tk
 

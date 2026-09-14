@@ -1,3 +1,5 @@
+"""Sintesi vocale: coda TTS asincrona con voce Edge online e fallback SAPI
+offline, effetto DSP "astronave" applicato prima della riproduzione."""
 import asyncio
 import concurrent.futures
 import os
@@ -55,6 +57,7 @@ async def _synth_coro(text):
 
 # Voce SAPI it-IT se installata; testo e percorso passano via variabili
 # d'ambiente, mai interpolati nel comando.
+_PS_BASE = ["powershell", "-NonInteractive", "-NoProfile", "-Command"]
 _SAPI_SCRIPT = (
     "Add-Type -AssemblyName System.Speech; "
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -73,7 +76,7 @@ def _sapi_pcm(text):
     fd, path = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
-        subprocess.run(["powershell", "-NonInteractive", "-NoProfile", "-Command", _SAPI_SCRIPT],
+        subprocess.run(_PS_BASE + [_SAPI_SCRIPT],
                        env={**os.environ, "UNO_TTS_TEXT": text, "UNO_TTS_WAV": path},
                        capture_output=True, timeout=20, check=True,
                        creationflags=subprocess.CREATE_NO_WINDOW)

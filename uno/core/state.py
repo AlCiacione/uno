@@ -1,3 +1,4 @@
+"""Stato condiviso in-process tra i thread di UNO: code audio/TTS, flag di controllo e metriche di latenza."""
 import queue
 import threading
 

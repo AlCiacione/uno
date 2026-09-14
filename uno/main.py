@@ -1,3 +1,4 @@
+"""Entry point: avvia audio e UI di stato, orchestra il ciclo ascolto -> LLM -> sintesi vocale."""
 import warnings
 
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -39,7 +40,8 @@ def run_interaction_cycle():
         speech_enqueued = False
         try:
             earcon.play("ascolto")
-            # ponytail: il microfono potrebbe captare l'inizio del suono; se il VAD scatta a vuoto, ritardare l'ascolto di ~100 ms
+            # ponytail: il microfono potrebbe captare l'inizio del suono; se il VAD scatta
+            # a vuoto, ritardare l'ascolto di ~100 ms
             state.set_status(config.UI_COLOR_LISTEN)
             tts.prewarm()  # scalda DNS/TLS verso Edge mentre l'utente parla
             audio_array = vad.record_with_vad()

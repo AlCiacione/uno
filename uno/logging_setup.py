@@ -1,3 +1,4 @@
+"""Configura i logger di UNO: log di debug completo più i canali dedicati a conversazioni e tool."""
 import logging
 import os
 import sys

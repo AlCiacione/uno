@@ -1,3 +1,4 @@
+"""Istanzia i client OpenAI-compatibili verso Groq e DeepSeek, con le chiavi lette dalla config."""
 from openai import OpenAI
 
 from . import config

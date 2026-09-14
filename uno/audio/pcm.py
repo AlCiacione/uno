@@ -1,3 +1,4 @@
+"""Utility di conversione audio tra float32 e PCM int16."""
 import numpy as np
 
 

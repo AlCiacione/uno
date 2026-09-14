@@ -1,3 +1,4 @@
+"""Configurazione centrale di UNO: percorsi, chiavi API, parametri di LLM/audio/TTS/UI e il system prompt."""
 import os
 
 from dotenv import load_dotenv
@@ -76,9 +77,9 @@ GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 # JARVIS femminile (stile FRIDAY): Elsa e' la voce it-IT piu' composta e
 # controllata. Isabella e' piu' calda/espressiva, Diego e Giuseppe sono maschili.
 EDGE_VOICE = "it-IT-ElsaNeural"
-EDGE_RATE = "+8%"                      # ritmo misurato e autorevole (alza per piu' brio)
-EDGE_VOLUME = "+0%"                    # presenza: +5%/+10% per una voce piu' ferma
-EDGE_PITCH = "-8Hz"                    # registro piu' basso = calma e controllo (range ~ -50/+50)
+EDGE_RATE = "+8%"                     # ritmo misurato e autorevole (alza per piu' brio)
+EDGE_VOLUME = "+0%"                   # presenza: +5%/+10% per una voce piu' ferma
+EDGE_PITCH = "-8Hz"                   # registro piu' basso = calma e controllo (range ~ -50/+50)
 EDGE_SAMPLE_RATE = 24000              # frequenza nativa dei chunk MP3 restituiti da Edge
 EDGE_CONNECT_TIMEOUT = 5              # apertura connessione: fallire in fretta se la rete e' giu'
 # Silenzio massimo tra due blocchi audio prima di ripiegare sulla voce SAPI

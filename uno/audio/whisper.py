@@ -1,3 +1,5 @@
+"""Trascrizione vocale via Whisper su Groq: converte l'audio in WAV e
+restituisce il testo riconosciuto, o None in caso di errore."""
 import io
 import wave
 

@@ -1,3 +1,5 @@
+"""Cattura microfono e segmentazione del parlato con VAD Silero: un unico
+InputStream condiviso, con pre-buffer per non perdere l'attacco della frase."""
 import os
 import queue
 import threading

@@ -1,3 +1,4 @@
+"""Client LLM: routing tra provider (Groq/DeepSeek), streaming a frasi TTS-ready e loop tool-call."""
 import json
 import time
 

@@ -47,6 +47,12 @@ def _numbers():
         'Il dodici settembre duemilaventicinque alle diciannove e quarantacinque')
     assert tts('20°C, 15 km/h, 3 m/s, 1/2') == (
         'venti gradi centigradi, quindici chilometri orari, tre metri al secondo, uno fratto due')
+    # Rete di sicurezza LaTeX: se il modello scivola, niente dangling "R alla" o
+    # simboli impronunciabili; greche a parole, indici/pedici detti a voce.
+    assert tts(r'\(R_{ij}=R^{k}{}_{ikj}\)') == 'R ij uguale R alla k ikj'
+    assert tts(r'g_{\mu\nu}') == 'g mu nu'
+    assert tts(r'\nabla_\alpha V^\beta') == 'nabla alfa V alla beta'
+    assert 'alla su' not in tts(r'\(R^{\mu}{}_{\nu}\) su \(\mu\)')  # niente esponente orfano
 
 
 def _chunker():

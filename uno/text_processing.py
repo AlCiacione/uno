@@ -30,9 +30,27 @@ _MATH_SYMBOLS_IT = [
     ]
 ]
 
+# Rete di sicurezza: il modello NON deve produrre LaTeX (glielo dice il system
+# prompt), ma i modelli piccoli scivolano su formule dense. Le lettere greche
+# vanno espanse qui, PRIMA che _LATEX_CMD_RE cancelli ogni '\comando': altrimenti
+# '\mu' sparisce del tutto e '^{\mu}' resta "alla" senza indice. Il guard
+# (?![a-zA-Z]) evita che '\nu' peschi dentro '\nabla'.
+_GREEK_IT = [
+    (re.compile(r'\\' + name + r'(?![a-zA-Z])', re.IGNORECASE), f' {word} ') for name, word in [
+        ('alpha', 'alfa'), ('beta', 'beta'), ('gamma', 'gamma'), ('delta', 'delta'),
+        ('epsilon', 'epsilon'), ('zeta', 'zeta'), ('eta', 'eta'), ('theta', 'theta'),
+        ('iota', 'iota'), ('kappa', 'kappa'), ('lambda', 'lambda'), ('mu', 'mu'),
+        ('nu', 'nu'), ('xi', 'csi'), ('pi', 'pi greco'), ('rho', 'ro'),
+        ('sigma', 'sigma'), ('tau', 'tau'), ('phi', 'fi'), ('chi', 'chi'),
+        ('psi', 'psi'), ('omega', 'omega'), ('nabla', 'nabla'), ('partial', 'd'),
+        ('infty', 'infinito'),
+    ]
+]
+
 _TAG_RE = re.compile(r'<[^>]+>')
 _FRAC_RE = re.compile(r'\\(?:frac|dfrac)\s*\{([^{}]+)\}\s*\{([^{}]+)\}')
 _POW_BRACE_RE = re.compile(r'\^\{([^{}]+)\}')
+_SUB_BRACE_RE = re.compile(r'_\{([^{}]+)\}')
 _POW_RE = re.compile(r'\^([A-Za-z0-9]+)')
 _LATEX_CMD_RE = re.compile(r'\\[a-zA-Z]+')
 _MARKUP_RE = re.compile(r'[*_`~#\[\]\(\)\{\}]')
@@ -115,9 +133,13 @@ def clean_text_for_tts(text):
     text = _TAG_RE.sub('', text)
     for pattern, replacement in _MATH_SYMBOLS_IT:
         text = pattern.sub(replacement, text)
+    for pattern, replacement in _GREEK_IT:
+        text = pattern.sub(replacement, text)
     text = _FRAC_RE.sub(r'\1 fratto \2', text)
     text = _POW_BRACE_RE.sub(r' alla \1', text)
+    text = _SUB_BRACE_RE.sub(r' \1 ', text)  # pedici: '_{ij}' -> ' ij ', detti a parole
     text = _POW_RE.sub(r' alla \1', text)
+    text = text.replace('^', ' alla ')  # apici residui (es. '^\beta' gia' espanso in greca)
     text = _LATEX_CMD_RE.sub(' ', text)
     text = text.replace('\\', ' ')
     text = _MARKUP_RE.sub(' ', text)

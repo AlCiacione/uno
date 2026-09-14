@@ -88,6 +88,15 @@ def demo():
     eng, latched = _play(2, [OSError("rete giu")])
     assert eng == ["sapi", "sapi"] and latched is True, (eng, latched)
 
+    # (2c) primo chunk Edge OK, poi un altro chunk crolla ('Connector is closed'
+    # o simili): SAPI + latch, e da li' in poi resta SAPI (niente flip-flop).
+    eng, latched = _play(3, [_EDGE, RuntimeError("Connector is closed."), _EDGE])
+    assert eng == ["edge", "sapi", "sapi"] and latched is True, (eng, latched)
+
+    # Invariante: nessun connettore aiohttp condiviso a modulo (lo chiuderebbe la
+    # prima sintesi che finisce, facendo fallire le altre in volo).
+    assert not hasattr(tts, "_connector"), "connettore condiviso reintrodotto"
+
     tts.drain_pending()
     assert tts._sapi_latched is False
 

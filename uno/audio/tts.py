@@ -10,7 +10,6 @@ import threading
 import time
 import wave
 
-import aiohttp
 import edge_tts
 from edge_tts.exceptions import NoAudioReceived
 import miniaudio
@@ -25,10 +24,16 @@ from .pcm import to_pcm16
 # --- Event loop dedicato per le chiamate async a Edge --------------------
 # Il worker TTS e' un thread sincrono (coda + sounddevice); le chiamate di
 # rete a Edge girano su questo loop separato e il worker ne attende il
-# risultato. Un connector aiohttp condiviso tiene calda DNS/TLS tra le
-# richieste, cosi' la prima frase non paga l'intero handshake (pre-warm).
+# risultato.
+#
+# NIENTE connector condiviso: edge_tts apre la ClientSession con
+# `async with ... connector=self.connector` e, non passando connector_owner=
+# False, alla fine della sintesi CHIUDE il connettore. Con piu' sintesi in
+# parallelo (streaming multi-chunk + prewarm) la prima che finisce chiude il
+# connettore sotto le altre, che falliscono con "Connector is closed" (e spesso
+# "No audio received", connessione strappata a meta'): due voci e chunk saltati.
+# Ogni sintesi apre percio' la propria connessione, che possiede e chiude solo lei.
 _loop = asyncio.new_event_loop()
-_connector = None
 _fallback_warned = False
 # Voce agganciata a SAPI per il turno corrente: appena un chunk ripiega su
 # SAPI (Edge intermittente), il resto della risposta resta SAPI, cosi' non si
@@ -49,12 +54,8 @@ threading.Thread(target=_run_loop, daemon=True).start()
 # --- Sintesi Edge (online) -----------------------------------------------
 async def _synth_coro(text):
     """Chiama Edge TTS e restituisce l'mp3 completo in memoria (nessuno streaming a valle)."""
-    global _connector
-    if _connector is None or _connector.closed:
-        _connector = aiohttp.TCPConnector(limit=4, ttl_dns_cache=300, keepalive_timeout=30)
     comm = edge_tts.Communicate(text, config.EDGE_VOICE, rate=config.EDGE_RATE,
                                 volume=config.EDGE_VOLUME, pitch=config.EDGE_PITCH,
-                                connector=_connector,
                                 connect_timeout=config.EDGE_CONNECT_TIMEOUT,
                                 receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
     buf = bytearray()
@@ -97,8 +98,10 @@ def _sapi_pcm(text):
 
 
 def prewarm():
-    """Fire-and-forget: apre in anticipo DNS/TLS/connessione all'inizio del
-    ciclo, mentre l'utente parla, cosi' la prima frase trova la rotta gia' calda."""
+    """Fire-and-forget: fa una sintesi a vuoto all'inizio del ciclo, mentre
+    l'utente parla, cosi' la prima frase trova gia' calda la cache DNS del SO e
+    i ticket TLS di sessione (la connessione non e' condivisa: ognuno apre la
+    sua, ma DNS e handshake ripartono da caldo)."""
     # ponytail: rimuovere se i log LATENZA non mostrano guadagno su primo_audio
     t0 = time.perf_counter()
     fut = asyncio.run_coroutine_threadsafe(_synth_coro("Ok."), _loop)
@@ -177,11 +180,11 @@ def _wait_pcm(text, fut):
         except concurrent.futures.CancelledError:
             return None
         except NoAudioReceived:
-            # Edge e' raggiungibile ma QUESTA richiesta e' tornata senza audio:
-            # capita quando piu' sintesi girano in parallelo sullo stesso
-            # connettore. Non e' un guasto di rete: ritentiamo una volta con una
-            # richiesta fresca prima di cambiare voce, cosi' un vuoto transitorio
-            # non fa uscire un chunk con la voce di riserva mentre i vicini no.
+            # Edge e' raggiungibile ma QUESTA richiesta e' tornata senza audio
+            # (capita a volte con piu' sintesi in parallelo). Non e' un guasto di
+            # rete: ritentiamo una volta con una richiesta fresca prima di
+            # cambiare voce, cosi' un vuoto transitorio non fa uscire un chunk
+            # con la voce di riserva mentre i vicini no.
             try:
                 pcm = _edge_pcm(asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop))
             except concurrent.futures.CancelledError:

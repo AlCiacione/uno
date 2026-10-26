@@ -1,9 +1,11 @@
 """Server di UNO per gli altri dispositivi: la stessa pipeline (Whisper -> LLM
--> voce PDA) servita via HTTP al widget di telefono e tablet.
+-> voce PDA) servita via HTTP al widget di telefono e tablet (android/).
 
-Ascolta solo su localhost: da fuori lo si raggiunge con `tailscale serve`, che
-aggiunge l'HTTPS e lascia entrare soltanto i propri dispositivi. Stdlib pura,
-nessuna dipendenza.
+Ascolta su tutte le interfacce (da fuori casa via Tailscale); ogni richiesta
+deve portare l'header `Authorization: Bearer <UNO_SERVER_TOKEN>`, altrimenti
+401. Stdlib pura.
+
+GET /ping: {"ok": true}, per provare indirizzo e token dall'app.
 
 POST /chiedi: corpo = audio registrato (webm/ogg/mp4/m4a/wav) oppure testo
 (text/plain). Risposta in streaming NDJSON, una riga per evento:
@@ -12,6 +14,7 @@ POST /chiedi: corpo = audio registrato (webm/ogg/mp4/m4a/wav) oppure testo
   {"fine": true} | {"errore": "..."}
 """
 import base64
+import hmac
 import json
 import queue
 import threading
@@ -35,10 +38,35 @@ class _Handler(BaseHTTPRequestHandler):
         """Access log nel log di debug, non su stderr."""
         logger.debug("[WEB] " + fmt % args)
 
+    def _autorizzato(self):
+        """Confronto a tempo costante col token; risponde 401 da solo se manca."""
+        dato = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        if hmac.compare_digest(dato.encode(), config.SERVER_TOKEN.encode()):
+            return True
+        logger.warning(f"[WEB] richiesta senza token valido da {self.client_address[0]}")
+        self.send_error(401)
+        return False
+
+    def do_GET(self):
+        """Solo /ping: verifica di raggiungibilita' e token dall'app."""
+        if self.path != "/ping":
+            self.send_error(404)
+            return
+        if not self._autorizzato():
+            return
+        data = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         """Turno di conversazione: un solo turno alla volta, condiviso con l'hotkey del PC."""
         if self.path != "/chiedi":
             self.send_error(404)
+            return
+        if not self._autorizzato():
             return
         n = int(self.headers.get("Content-Length") or 0)
         if not 0 < n <= config.SERVER_MAX_BYTES:
@@ -112,6 +140,9 @@ class _Handler(BaseHTTPRequestHandler):
 
 def avvia():
     """Avvia il server in un thread daemon; se la porta e' occupata lo segnala e basta."""
+    if not config.SERVER_TOKEN:
+        logger.warning("[WEB] UNO_SERVER_TOKEN mancante in .env: server per i widget non avviato")
+        return
     try:
         server = ThreadingHTTPServer((config.SERVER_HOST, config.SERVER_PORT), _Handler)
     except OSError as e:

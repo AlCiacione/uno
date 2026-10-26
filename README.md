@@ -34,7 +34,10 @@ hotkey / VAD → microfono → Whisper (Groq) → LLM in streaming (Groq/DeepSee
   offline), earcon di interfaccia.
 - **`uno/server.py`** — la stessa pipeline via HTTP per gli altri dispositivi
   (`POST /chiedi`, audio o testo in ingresso, frasi + audio in NDJSON in
-  uscita). Ascolta solo su localhost: da fuori si passa da `tailscale serve`.
+  uscita), protetta da token (`UNO_SERVER_TOKEN` in `.env`). Da fuori casa
+  si raggiunge via Tailscale.
+- **`android/`** — app Android con widget 1x1: un tocco ascolta, un altro
+  interrompe. Stesso cervello e stessa memoria del PC.
 - **`uno/tools/`** — gli strumenti che l'LLM può chiamare: meteo, ricerca
   web, calcolo, Wolfram Alpha, app locali, file in sandbox, terminale
   PowerShell in sandbox, promemoria, controllo PC, memoria a lungo termine.
@@ -45,6 +48,22 @@ hotkey / VAD → microfono → Whisper (Groq) → LLM in streaming (Groq/DeepSee
   cosa sta facendo Uno.
 - **`uno/config.py`** — tutte le costanti regolabili (soglie audio, prompt
   di sistema, whitelist della sandbox, ecc.).
+
+## App Android
+
+Richiede JDK 21 e Android SDK (piattaforma 36). Indirizzo del PC e token
+predefiniti vanno in `android/uno.properties` (non versionato):
+
+```
+uno.url=http://<nome-pc>.<tailnet>.ts.net:8765
+uno.token=<UNO_SERVER_TOKEN>
+```
+
+```bash
+cd android && ./gradlew assembleDebug   # -> app/build/outputs/apk/debug/app-debug.apk
+```
+
+Sul telefono: Tailscale attivo, installa l'APK, poi widget UNO sulla home.
 
 ## Test
 

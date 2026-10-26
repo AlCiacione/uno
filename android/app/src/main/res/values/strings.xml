@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="parla">Parla con Uno</string>
+    <string name="widget_desc">Tocca per parlare con Uno, ritocca per interromperlo</string>
+</resources>

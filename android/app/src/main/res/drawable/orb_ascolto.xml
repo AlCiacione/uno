@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pallino del widget, stato "ascolto" (stessi colori del pallino sul PC). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <gradient
+        android:type="radial"
+        android:gradientRadius="60%p"
+        android:centerX="0.38"
+        android:centerY="0.32"
+        android:startColor="#B6F5CF"
+        android:centerColor="#2ECC71"
+        android:endColor="#11663A" />
+    <stroke android:width="1dp" android:color="#33FFFFFF" />
+</shape>

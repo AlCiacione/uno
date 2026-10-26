@@ -4,7 +4,7 @@ __pycache__/
 *.py[cod]
 
 # Cartella scaffold / non usata
-src/
+/src/
 
 # Dati runtime e log
 uno/logs/
@@ -28,3 +28,11 @@ avvia_uno.bat
 avvia_uno.vbs
 
 
+
+# App Android: build e valori locali (token)
+android/uno.properties
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/

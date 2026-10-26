@@ -1,0 +1,25 @@
+package it.ciacio.uno;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** Indirizzo del PC e token del server: predefiniti da uno.properties, modificabili dall'app. */
+final class Impostazioni {
+    private Impostazioni() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences("uno", Context.MODE_PRIVATE);
+    }
+
+    static String url(Context ctx) {
+        return prefs(ctx).getString("url", BuildConfig.UNO_URL);
+    }
+
+    static String token(Context ctx) {
+        return prefs(ctx).getString("token", BuildConfig.UNO_TOKEN);
+    }
+
+    static void salva(Context ctx, String url, String token) {
+        prefs(ctx).edit().putString("url", url.trim().replaceAll("/+$", "")).putString("token", token.trim()).apply();
+    }
+}

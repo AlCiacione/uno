@@ -11,6 +11,7 @@ from ..logging_setup import conv_logger, logger, tools_logger
 from ..text_processing import clean_text_for_tts, is_coding_request, split_ready
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 
+from . import apprendimento
 from .history import ConversationManager
 
 history = ConversationManager(config.SYSTEM_PROMPT)
@@ -40,8 +41,13 @@ def _create_completion(client, extra_body, **kwargs):
             raise
         except APIError as e:
             last_err = e
-            # Su 429 (rate limit / quota esaurita) inutile attendere il backoff
-            if getattr(e, "status_code", None) == 429:
+            status = getattr(e, "status_code", None)
+            # 429: inutile attendere il backoff (gestito dal fallback piu' sotto).
+            if status == 429:
+                break
+            # 4xx non-429: il client ha sbagliato, ritentare non aiuta
+            # (es. 'Parsing failed' di gpt-oss-120b, gestito dal retry senza tool).
+            if isinstance(status, int) and 400 <= status < 500:
                 break
             if attempt < config.MAX_RETRIES:
                 time.sleep(0.5 * (attempt + 1))
@@ -76,69 +82,92 @@ def _parse_tool_args(raw_args):
 # --- Streaming verso il TTS -------------------------------------------------
 def _stream_and_speak(client, model, extra, use_tools):
     """Una chiamata in streaming: yield di ogni frase pronta per il TTS,
-    restituisce (via StopIteration) la coppia (tool_calls, full_reply)."""
-    stream = _create_completion(
-        client=client, extra_body=extra, model=model, messages=history.messages,
-        tools=TOOLS_SCHEMA if use_tools else None,
-        temperature=config.LLM_TEMPERATURE, top_p=config.LLM_TOP_P,
-        max_tokens=config.LLM_MAX_TOKENS, stream=True,
-    )
+    restituisce (via StopIteration) la coppia (tool_calls, full_reply).
 
-    full_reply, sentence = "", ""
-    tool_calls_acc = {}
-    first_token = first_chunk = True
+    Gli errori che Groq solleva *durante* lo stream (es. 'Parsing failed' di
+    gpt-oss-120b, quando il modello emette una tool-call che il parser harmony
+    non riesce a leggere) non passano da _create_completion: si ritenta qui, ma
+    solo se non e' ancora uscito audio, altrimenti si duplicherebbe. Il retry
+    disattiva i tool, cosi' l'errore di parsing non puo' ripetersi."""
+    for attempt in range(config.MAX_RETRIES + 1):
+        full_reply, sentence = "", ""
+        tool_calls_acc = {}
+        first_token = first_chunk = True
+        spoken = False
 
-    for chunk in stream:
-        if state.stop_event.is_set():
-            break
-        # L'ultimo chunk di molti provider porta solo le statistiche d'uso,
-        # con 'choices' vuoto: va ignorato, non fatto esplodere.
-        if not chunk.choices:
+        try:
+            stream = _create_completion(
+                client=client, extra_body=extra, model=model, messages=history.messages,
+                tools=TOOLS_SCHEMA if use_tools else None,
+                temperature=config.LLM_TEMPERATURE, top_p=config.LLM_TOP_P,
+                max_tokens=config.LLM_MAX_TOKENS, stream=True,
+            )
+
+            for chunk in stream:
+                if state.stop_event.is_set():
+                    break
+                # L'ultimo chunk di molti provider porta solo le statistiche d'uso,
+                # con 'choices' vuoto: va ignorato, non fatto esplodere.
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta is None:
+                    continue
+
+                if delta.tool_calls:
+                    for tc in delta.tool_calls:
+                        slot = tool_calls_acc.setdefault(tc.index,
+                                                        {"id": tc.id, "name": "", "arguments": ""})
+                        if tc.id:
+                            slot["id"] = tc.id
+                        if tc.function and tc.function.name:
+                            slot["name"] += tc.function.name
+                        if tc.function and tc.function.arguments:
+                            slot["arguments"] += tc.function.arguments
+                    continue
+
+                token = delta.content or ""
+                if not token:
+                    continue
+                if first_token:
+                    state.set_status(config.UI_COLOR_SPEAK)
+                    first_token = False
+
+                full_reply += token
+                sentence += token
+                while True:  # un token puo' completare piu' di un chunk
+                    ready, sentence = split_ready(sentence, first_chunk)
+                    if ready is None:
+                        break
+                    cleaned = clean_text_for_tts(ready)
+                    if cleaned:
+                        first_chunk = False
+                        spoken = True
+                        yield cleaned
+
+        except APIError as e:
+            # Errore a meta' stream: ritenta solo se nulla e' ancora stato detto.
+            if spoken or state.stop_event.is_set() or attempt >= config.MAX_RETRIES:
+                raise
+            logger.warning(f"Stream LLM interrotto ({e}); ritento senza tool "
+                           f"({attempt + 1}/{config.MAX_RETRIES})")
+            use_tools = False
+            time.sleep(0.5 * (attempt + 1))
             continue
-        delta = chunk.choices[0].delta
-        if delta is None:
-            continue
 
-        if delta.tool_calls:
-            for tc in delta.tool_calls:
-                slot = tool_calls_acc.setdefault(tc.index, {"id": tc.id, "name": "", "arguments": ""})
-                if tc.id:
-                    slot["id"] = tc.id
-                if tc.function and tc.function.name:
-                    slot["name"] += tc.function.name
-                if tc.function and tc.function.arguments:
-                    slot["arguments"] += tc.function.arguments
-            continue
-
-        token = delta.content or ""
-        if not token:
-            continue
-        if first_token:
-            state.set_status(config.UI_COLOR_SPEAK)
-            first_token = False
-
-        full_reply += token
-        sentence += token
-        while True:  # un token puo' completare piu' di un chunk
-            ready, sentence = split_ready(sentence, first_chunk)
-            if ready is None:
-                break
-            cleaned = clean_text_for_tts(ready)
+        if not tool_calls_acc and sentence.strip() and not state.stop_event.is_set():
+            cleaned = clean_text_for_tts(sentence)
             if cleaned:
-                first_chunk = False
                 yield cleaned
 
-    if not tool_calls_acc and sentence.strip() and not state.stop_event.is_set():
-        cleaned = clean_text_for_tts(sentence)
-        if cleaned:
-            yield cleaned
+        tool_calls = [
+            {"id": v["id"] or f"call_{i}", "type": "function",
+             "function": {"name": v["name"], "arguments": v["arguments"]}}
+            for i, v in tool_calls_acc.items()
+        ] or None
+        return tool_calls, full_reply
 
-    tool_calls = [
-        {"id": v["id"] or f"call_{i}", "type": "function",
-         "function": {"name": v["name"], "arguments": v["arguments"]}}
-        for i, v in tool_calls_acc.items()
-    ] or None
-    return tool_calls, full_reply
+    raise RuntimeError("stream LLM: retry esauriti")  # irraggiungibile
 
 
 # --- Esecuzione tool-call ----------------------------------------------------
@@ -168,11 +197,13 @@ def _run_tool_calls(tool_calls, content):
         history.add_tool_result(tool_result, tc["id"])
 
 
-def _finalize_reply(full_reply):
-    """Chiude un turno senza altre tool-call: salva la risposta in history/log e trimma."""
+def _finalize_reply(user_text, full_reply):
+    """Chiude un turno senza altre tool-call: salva la risposta in history/log,
+    trimma e lo passa all'apprendimento in background."""
     if full_reply.strip():
         history.add_assistant(full_reply.strip())
         conv_logger.info(f"UNO: {full_reply.strip()}")
+        apprendimento.registra_turno(user_text, full_reply.strip())
     history.trim()
 
 
@@ -195,7 +226,7 @@ def query_llm_stream(user_text):
                 return
 
             if not tool_calls:
-                _finalize_reply(full_reply)
+                _finalize_reply(user_text, full_reply)
                 return
             _run_tool_calls(tool_calls, full_reply)
             if state.stop_event.is_set():
@@ -208,7 +239,7 @@ def query_llm_stream(user_text):
         _, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=False)
         if state.stop_event.is_set():
             return
-        _finalize_reply(full_reply)
+        _finalize_reply(user_text, full_reply)
 
     except Exception as e:
         logger.error(f"Errore LLM: {e}")

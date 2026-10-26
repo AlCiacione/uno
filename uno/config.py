@@ -75,26 +75,29 @@ RECORD_MAX_WAIT_SECONDS = 12          # tetto massimo alla durata di una registr
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"   # modello STT usato via Groq
 
 # --- Audio: Edge TTS (voci neural it-IT) + DSP voce sintetica ---
-# JARVIS femminile (stile FRIDAY): Elsa e' la voce it-IT piu' composta e
-# controllata. Isabella e' piu' calda/espressiva, Diego e Giuseppe sono maschili.
-EDGE_VOICE = "it-IT-ElsaNeural"
-EDGE_RATE = "+8%"                     # ritmo misurato e autorevole (alza per piu' brio)
+# Voce stile PDA di Subnautica: Isabella appena abbassata (~211 Hz; la PDA sta a
+# ~190). Abbassare di piu' Edge sposta anche il timbro: Elsa a -42Hz suonava
+# maschile. Ritmo un po' piu' svelto dell'originale. Elsa e' piu' composta,
+# Diego e Giuseppe sono maschili.
+EDGE_VOICE = "it-IT-IsabellaNeural"
+EDGE_RATE = "+12%"                    # ritmo: +0% ~ PDA originale, +20% per piu' brio
 EDGE_VOLUME = "+0%"                   # presenza: +5%/+10% per una voce piu' ferma
-EDGE_PITCH = "-8Hz"                   # registro piu' basso = calma e controllo (range ~ -50/+50)
+EDGE_PITCH = "-10Hz"                  # registro: +0Hz ~224 Hz; oltre -20Hz diventa maschile
 EDGE_SAMPLE_RATE = 24000              # frequenza nativa dei chunk MP3 restituiti da Edge
 EDGE_CONNECT_TIMEOUT = 5              # apertura connessione: fallire in fretta se la rete e' giu'
 # Silenzio massimo tra due blocchi audio prima di ripiegare sulla voce SAPI
 # (tts._wait_pcm). In condizioni normali i blocchi arrivano di continuo.
 EDGE_RECEIVE_TIMEOUT = 10
-# Timbro androide: voce morbida con un velo elettronico. Saturazione appena
-# percettibile (drive 1.1) + un vibrato lento a ~6 Hz (caldo, non umano,
-# ma non robotico) + un eco spaziale leggero (24 ms, -22 dB). Alza
-# DSP_MOD_DEPTH/DSP_DECAY per piu' roboticità, DSP_DRIVE per il graffio.
-DSP_DRIVE = 1.1
-DSP_CARRIER_FREQ = 6.0
-DSP_MOD_DEPTH = 0.04
-DSP_DELAY_MS = 24.0
-DSP_DECAY = 0.08
+# Timbro PDA, misurato il 26/10/2026 su tre battute originali: la firma e' un
+# comb a feedback (risonatore metallico) da 2,61 ms, cioe' picchi a ~383 Hz e
+# multipli, con guadagno ~0,66; piu' acuti tagliati sopra i ~4 kHz. L'EQ e' una
+# curva liscia (freq Hz, dB) interpolata in log-frequenza: una curva fittata
+# banda per banda copiava la fonetica inglese e peggiorava su frasi nuove.
+# Alza DSP_COMB_FEEDBACK per piu' metallo (mai >= 1: instabile).
+DSP_COMB_MS = 2.61
+DSP_COMB_FEEDBACK = 0.66
+DSP_EQ = [(100, 0), (160, -2), (400, 0), (800, 3), (1300, 3), (2200, 0),
+          (3500, 0), (5000, -9), (8000, -8), (12000, -15)]
 
 EARCON_VOLUME = 0.25                  # suoni di interfaccia (0-1), rispetto alla voce
 
@@ -106,9 +109,15 @@ TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 
 # Memoria a lungo termine: fatti su Giacomo, iniettati nel system prompt.
-# Ogni fatto costa token a ogni richiesta: tetto basso.
+# Ogni fatto costa token a ogni richiesta (~15): 80 fatti ~ 1.200 token.
 MEMORIA_FILE = os.path.join(DATA_DIR, "memoria.json")
-MEMORIA_MAX_FATTI = 30
+MEMORIA_MAX_FATTI = 80
+# Apprendimento automatico (llm/apprendimento.py): dopo APPRENDI_DOPO_SECONDI di
+# silenzio un modello rilegge i turni e salva cio' che vale la pena ricordare.
+APPRENDI_DOPO_SECONDI = 90
+APPRENDI_MIN_CARATTERI = 40           # sotto questa quantita' di parlato di Giacomo, niente revisione
+APPRENDI_MAX_NUOVI = 4                # fatti nuovi al massimo per revisione (stile per primi)
+APPRENDI_MODEL = GROQ_MODEL
 
 PROMEMORIA_POLL_SECONDS = 10          # ogni quanto controllare se un processo e' terminato
 PC_VOLUME_STEP = 5                    # pressioni del tasto volume per comando (~2% l'una)
@@ -140,6 +149,12 @@ SANDBOX_ALLOWED_COMMANDS = {"dir", "type", "echo", "copy", "move", "del", "mkdir
 SANDBOX_FORBIDDEN_CHARS = ["&", "|", ";", ">", "<", "%", "$", "..", ":\\", ":/",
                             "`", "(", ")", "{", "}", "[", "]", "'", '"', "~"]
 SANDBOX_DESTRUCTIVE_COMMANDS = {"del", "rmdir"}  # richiedono conferma esplicita prima di eseguire
+
+# --- Server per i widget di telefono/tablet (via Tailscale, vedi uno/server.py) ---
+SERVER_ATTIVO = True
+SERVER_HOST = "127.0.0.1"             # solo locale: da fuori passa da `tailscale serve`
+SERVER_PORT = 8765
+SERVER_MAX_BYTES = 10 * 1024 * 1024   # tetto al corpo di una richiesta (~10 min di opus)
 
 # --- Hotkey e UI ---
 HOTKEY_PRIMARY = '<ctrl>+<alt>+<space>'

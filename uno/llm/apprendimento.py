@@ -1,0 +1,95 @@
+"""Memoria che impara da sola: a conversazione ferma, un modello rilegge le
+ultime battute e salva solo cio' che vale la pena ricordare su Giacomo
+(preferenze di stile, esigenze, progetti, abitudini). Gira fuori dal percorso
+della risposta, quindi non tocca la latenza; quasi sempre non salva nulla."""
+import json
+import threading
+from datetime import date
+
+from .. import config, providers
+from ..logging_setup import tools_logger
+from ..tools.tools import memoria, memoria_fatti
+
+_PROMPT = """Leggi questo estratto di conversazione tra Giacomo e Uno, il suo assistente vocale.
+Decidi se emerge qualcosa di DUREVOLE su Giacomo, utile a Uno per adattare le risposte future:
+preferenze sullo stile delle risposte (lunghezza, tono, livello tecnico, cosa lo infastidisce),
+esigenze ricorrenti, progetti in corso, strumenti che usa, abitudini, fatti personali stabili.
+Le richieste su COME vuole le risposte sono le piu' preziose: non perderle mai.
+Oggi e' il {oggi}: scrivi date assolute, mai "lunedi'" o "domani".
+
+NON salvare: richieste una tantum, contenuti di ricerche o di fonti esterne, stati d'animo
+passeggeri, cose gia' note, deduzioni deboli. Nella maggior parte dei casi la risposta giusta
+e' non salvare niente. Metti un fatto noto in "rimuovi" SOLO se Giacomo lo smentisce o lo
+aggiorna esplicitamente in questa conversazione (es. ha cambiato citta', ha finito il progetto);
+citare un argomento non basta. Nel dubbio, "rimuovi" resta vuoto.
+
+Fatti gia' noti:
+{fatti}
+
+Conversazione:
+{dialogo}
+
+Rispondi SOLO con JSON:
+{{"stile": ["come vuole le risposte, se l'ha detto o fatto capire"],
+  "aggiungi": ["altro fatto durevole, breve, in terza persona"],
+  "rimuovi": ["testo esatto di un fatto noto superato"]}}"""
+
+_lock = threading.Lock()
+_turni = []
+_timer = None
+
+
+def registra_turno(utente, uno):
+    """Accoda un turno concluso e (ri)arma il timer: la revisione parte solo
+    dopo APPRENDI_DOPO_SECONDI di silenzio, una volta per conversazione."""
+    global _timer
+    with _lock:
+        _turni.append((utente, uno))
+        if _timer is not None:
+            _timer.cancel()
+        # ponytail: turni non ancora rivisti si perdono se UNO si chiude prima del timer
+        _timer = threading.Timer(config.APPRENDI_DOPO_SECONDI, _rivedi)
+        _timer.daemon = True
+        _timer.start()
+
+
+def _rivedi():
+    """Una chiamata LLM sui turni accumulati; applica aggiunte/rimozioni via tool memoria."""
+    with _lock:
+        turni = _turni[:]
+        _turni.clear()
+    # Solo le parole di Giacomo contano per la soglia: "ok grazie" non insegna niente.
+    if sum(len(u) for u, _ in turni) < config.APPRENDI_MIN_CARATTERI:
+        return
+    fatti = memoria_fatti()
+    dialogo = "\n".join(f"Giacomo: {u}\nUno: {r}" for u, r in turni)
+    try:
+        resp = providers.groq.chat.completions.create(
+            model=config.APPRENDI_MODEL,
+            messages=[{"role": "user", "content": _PROMPT.format(
+                oggi=date.today().strftime("%A %d/%m/%Y"),
+                fatti="\n".join(f"- {f}" for f in fatti) or "(nessuno)", dialogo=dialogo)}],
+            response_format={"type": "json_object"},
+            extra_body={"reasoning_effort": "medium", "reasoning_format": "hidden"},  # fuori dal percorso critico: la latenza non conta
+            temperature=0.2, max_tokens=1500)  # il reasoning consuma token: con 400 il JSON arrivava vuoto
+        esito = json.loads(resp.choices[0].message.content or "{}")
+    except Exception as e:
+        tools_logger.warning(f"[APPRENDIMENTO] revisione fallita: {e}")
+        return
+    applica(esito, fatti)
+
+
+def applica(esito, fatti):
+    """Applica il JSON del modello: rimuove solo fatti noti citati alla lettera,
+    aggiunge al massimo APPRENDI_MAX_NUOVI fatti nuovi, quelli di stile per primi."""
+    def lista(chiave):
+        """Il valore se e' una lista, altrimenti []: una stringa verrebbe spezzata in lettere."""
+        v = esito.get(chiave) if isinstance(esito, dict) else None
+        return v if isinstance(v, list) else []
+
+    for f in lista("rimuovi"):
+        if isinstance(f, str) and f in fatti:
+            tools_logger.info(f"[APPRENDIMENTO] dimentica: {f} -> {memoria('dimentica', f)}")
+    for f in (lista("stile") + lista("aggiungi"))[:config.APPRENDI_MAX_NUOVI]:
+        if isinstance(f, str) and f.strip():
+            tools_logger.info(f"[APPRENDIMENTO] ricorda: {f} -> {memoria('ricorda', f)}")

@@ -26,10 +26,16 @@ def transcribe_audio(audio_array):
     """Invia l'audio a Whisper (Groq) e ritorna il testo, None se vuoto o in errore."""
     if len(audio_array) == 0:
         return None
+    return transcribe_file(("audio.wav", _to_wav_bytes(audio_array), "audio/wav"))
+
+
+def transcribe_file(file):
+    """Come transcribe_audio, ma da un file gia' codificato (nome, dati, mime):
+    Whisper accetta direttamente webm/ogg/mp4 registrati dal browser."""
     try:
         result = groq.audio.transcriptions.create(
             model=config.GROQ_WHISPER_MODEL,
-            file=("audio.wav", _to_wav_bytes(audio_array), "audio/wav"),
+            file=file,
             language="it",
         )
         return (result.text or "").strip() or None

@@ -9,7 +9,7 @@ import time
 
 from pynput import keyboard
 
-from . import config
+from . import config, server
 from .audio import earcon, tts, vad
 from .audio.whisper import transcribe_audio
 from .core import state
@@ -129,6 +129,8 @@ def main():
     il main thread resta sul mainloop Tkinter (deve girare sul thread principale)."""
     vad.start_audio_stream()
     tts.start_worker()
+    if config.SERVER_ATTIVO:
+        server.avvia()
     state.ui_app = StatusUI()
     threading.Thread(target=start_background_listeners, daemon=True).start()
     state.ui_app.run()

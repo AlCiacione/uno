@@ -7,16 +7,43 @@ import time
 from collections import deque
 
 import numpy as np
+import onnxruntime as ort
 import sounddevice as sd
-import torch
 
 from .. import config
 from ..core import state
 
-torch.set_num_threads(min(2, os.cpu_count() or 1))
-vad_model, _ = torch.hub.load('snakers4/silero-vad', model='silero_vad',
-                               force_reload=False, trust_repo=True)
-vad_model.eval()
+# --- Silero VAD v5 su ONNX Runtime ------------------------------------------
+# Stesso modello della versione torch (silero_vad.onnx, licenza MIT), senza
+# torch: avvio ~0,2 s invece di ~3,7 s e ~0,10 ms per blocco invece di ~0,17
+# (misurato il 26/10/2026). Il modello vuole in ingresso gli ultimi 64 campioni
+# del blocco precedente (contesto) piu' lo stato ricorrente: li portiamo noi.
+_VAD_CONTEXT = 64
+_opts = ort.SessionOptions()
+_opts.intra_op_num_threads = _opts.inter_op_num_threads = 1
+_vad = ort.InferenceSession(os.path.join(os.path.dirname(__file__), "silero_vad.onnx"),
+                            _opts, providers=["CPUExecutionProvider"])
+_vad_sr = np.array(config.SAMPLE_RATE, dtype=np.int64)
+_vad_state = _vad_ctx = None
+
+
+def _vad_reset():
+    """Azzera stato ricorrente e contesto: da chiamare a inizio registrazione."""
+    global _vad_state, _vad_ctx
+    _vad_state = np.zeros((2, 1, 128), dtype=np.float32)
+    _vad_ctx = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
+
+
+def _vad_score(chunk):
+    """Probabilita' di parlato (0-1) di un blocco da 512 campioni float32."""
+    global _vad_state, _vad_ctx
+    x = np.concatenate([_vad_ctx, chunk.reshape(1, -1)], axis=1)
+    out, _vad_state = _vad.run(None, {"input": x, "state": _vad_state, "sr": _vad_sr})
+    _vad_ctx = x[:, -_VAD_CONTEXT:]
+    return float(out[0, 0])
+
+
+_vad_reset()
 
 _input_stream = None
 # ponytail: il callback accoda solo mentre si registra, altrimenti a riposo
@@ -47,7 +74,7 @@ def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
     """Registra fino a 'silence_duration' di silenzio dopo l'inizio parola,
     oppure fino a 'max_wait_seconds' se non parte mai. Ritorna il parlato
     (float32 mono), tagliando via il silenzio finale accodato."""
-    vad_model.reset_states()
+    _vad_reset()
     recorded_frames, pre_buffer, is_speaking, silence_chunks = [], deque(maxlen=5), False, 0
     chunks_for_silence = int((config.SAMPLE_RATE / 512) * silence_duration)
     start_time = time.time()
@@ -67,7 +94,7 @@ def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
             chunk = state.audio_queue.get(timeout=3.0)
         except queue.Empty:
             break
-        score = vad_model(torch.from_numpy(chunk.squeeze()).unsqueeze(0), config.SAMPLE_RATE).item()
+        score = _vad_score(chunk)
         if score > config.VAD_CONFIDENCE_THRESHOLD:
             if not is_speaking:
                 is_speaking = True

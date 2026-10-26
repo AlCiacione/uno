@@ -5,6 +5,7 @@ import threading
 from unittest import mock
 
 import numpy as np
+from edge_tts.exceptions import NoAudioReceived
 
 from uno.audio import tts
 from uno.core import state
@@ -71,7 +72,7 @@ def demo():
              mock.patch.object(tts, "_sapi_pcm", fake_sapi), \
              mock.patch.object(tts, "_synth_coro", lambda t: None), \
              mock.patch.object(tts.asyncio, "run_coroutine_threadsafe", lambda coro, loop: None), \
-             mock.patch.object(tts, "_apply_spaceship_effect", lambda pcm, *a, **k: pcm):
+             mock.patch.object(tts, "_apply_voice_effect", lambda pcm, *a, **k: pcm):
             for i in range(n_chunks):
                 tts._wait_pcm(f"c{i}", cf.Future())
         return engines, tts._sapi_latched

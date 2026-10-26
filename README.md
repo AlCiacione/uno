@@ -2,7 +2,8 @@
 
 Assistente vocale personale per Windows, in italiano. Attivazione a hotkey
 (`Ctrl+Alt+Spazio` o `F8`), ascolto con rilevamento del parlato (VAD locale),
-trascrizione e risposta via LLM in streaming, sintesi vocale neurale.
+trascrizione e risposta via LLM in streaming, sintesi vocale neurale con
+timbro alla PDA di Subnautica. Raggiungibile anche da telefono e tablet.
 
 ## Avvio
 
@@ -19,15 +20,21 @@ web), `WOLFRAM_APP_ID` (calcolo simbolico).
 
 ```
 hotkey / VAD → microfono → Whisper (Groq) → LLM in streaming (Groq/DeepSeek)
-  → tool calling → chunking del testo → Edge TTS → altoparlanti
+  → tool calling → chunking del testo → Edge TTS + effetto PDA → altoparlanti
 ```
 
 - **`uno/main.py`** — ciclo di interazione: ascolto, trascrizione, risposta,
   barge-in (interrompere Uno mentre parla).
 - **`uno/llm/`** — client LLM (routing Groq/DeepSeek, streaming, tool
-  calling) e gestione della history di conversazione.
-- **`uno/audio/`** — VAD (Silero), trascrizione (Whisper via Groq), sintesi
-  vocale (Edge TTS + voce di riserva SAPI offline), earcon di interfaccia.
+  calling), gestione della history e apprendimento della memoria: a
+  conversazione ferma un modello rilegge i turni e salva cio' che vale la
+  pena ricordare (preferenze di stile, progetti, abitudini).
+- **`uno/audio/`** — VAD (Silero su ONNX Runtime), trascrizione (Whisper via
+  Groq), sintesi vocale (Edge TTS + comb/EQ stile PDA, voce di riserva SAPI
+  offline), earcon di interfaccia.
+- **`uno/server.py`** — la stessa pipeline via HTTP per gli altri dispositivi
+  (`POST /chiedi`, audio o testo in ingresso, frasi + audio in NDJSON in
+  uscita). Ascolta solo su localhost: da fuori si passa da `tailscale serve`.
 - **`uno/tools/`** — gli strumenti che l'LLM può chiamare: meteo, ricerca
   web, calcolo, Wolfram Alpha, app locali, file in sandbox, terminale
   PowerShell in sandbox, promemoria, controllo PC, memoria a lungo termine.
@@ -47,6 +54,7 @@ eseguibile da solo.
 ```bash
 python -m uno.test_core           # numeri, chunking, history — offline
 python -m uno.tools.test_tools    # sandbox, memoria, promemoria — offline
+python -m uno.llm.test_apprendimento  # memoria che impara da sola — offline
 python -m uno.audio.test_tts      # coda TTS, voce di riserva — richiede rete
 ```
 

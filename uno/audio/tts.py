@@ -1,5 +1,5 @@
 """Sintesi vocale: coda TTS asincrona con voce Edge online e fallback SAPI
-offline, effetto DSP "astronave" applicato prima della riproduzione."""
+offline, effetto DSP "PDA" applicato prima della riproduzione."""
 import asyncio
 import concurrent.futures
 import os
@@ -117,26 +117,46 @@ def _log_prewarm(fut, t0):
         logger.debug(f"Prewarm TTS in {time.perf_counter() - t0:.2f}s")
 
 
-# --- Effetto DSP "astronave" ----------------------------------------------
-def _apply_spaceship_effect(audio, sample_rate, carrier_freq, mod_depth, delay_ms, decay, drive):
-    """Applica saturazione + AM + eco corta al PCM int16; ritorna PCM int16."""
+# --- Effetto DSP "PDA" ------------------------------------------------------
+def _eq_fir(points, sample_rate, taps=511):
+    """FIR a fase lineare dalla curva [(freq Hz, dB), ...], interpolata in log-frequenza."""
+    f = np.fft.rfftfreq(taps + 1, 1 / sample_rate)
+    freqs, gains = zip(*points)
+    g = np.interp(np.log(np.maximum(f, 20)), np.log(freqs), gains)
+    h = np.fft.irfft(10 ** (g / 20), taps + 1)
+    return (np.roll(h, taps // 2)[:taps] * np.hanning(taps)).astype(np.float32)
+
+
+_EQ_FIR = _eq_fir(config.DSP_EQ, config.EDGE_SAMPLE_RATE)
+# Il risonatore alza il livello (fino a 1/(1-g) sulle sue armoniche): questa
+# compensazione porta l'RMS della voce trattata a ~85% di Edge nudo (misurato),
+# lasciando margine ai picchi prima del limitatore.
+_VOICE_GAIN = 0.8
+
+
+def _apply_voice_effect(audio, sample_rate=config.EDGE_SAMPLE_RATE):
+    """Comb a feedback (risonatore metallico) + EQ al PCM int16; ritorna PCM int16."""
     if len(audio) == 0:
         return audio
-    data = audio.astype(np.float32) / 32768.0
-    t = np.arange(len(data)) / sample_rate
-    # Saturazione morbida (armoniche dispari = timbro metallico) + AM a bassa
-    # profondita' + comb corto, mantenendo intelligibilita' della voce.
-    data = np.tanh(data * drive) / np.tanh(drive)
-    data = data * ((1.0 - mod_depth) + mod_depth * np.sin(2.0 * np.pi * carrier_freq * t))
-    delay_samples = int((delay_ms / 1000.0) * sample_rate)
-    if delay_samples < len(data):
-        delayed = np.zeros_like(data)
-        delayed[delay_samples:] = data[:-delay_samples]
-        data = data + (delayed * decay)
-    max_val = np.max(np.abs(data))
-    if max_val > 1.0:
-        data = data / max_val
-    return to_pcm16(data)
+    x = audio.astype(np.float32) / 32768.0
+    # y[n] = x[n] + g*y[n-d], a blocchi di d campioni: ogni blocco dipende solo
+    # dal precedente, cosi' il ciclo Python fa len/d giri invece di len.
+    d = max(1, round(config.DSP_COMB_MS * sample_rate / 1000))
+    g = config.DSP_COMB_FEEDBACK
+    y = np.zeros(len(x) + d, np.float32)
+    for i in range(0, len(x), d):
+        seg = x[i:i + d]
+        y[i + d:i + d + len(seg)] = seg + g * y[i:i + len(seg)]
+    y = y[d:]
+    # EQ via FFT ('same': si scarta il ritardo di gruppo del FIR); lunghezza a
+    # potenza di 2, con lunghezze "storte" la FFT costa quasi il doppio.
+    n = 1 << (len(y) + len(_EQ_FIR) - 2).bit_length()
+    y = np.fft.irfft(np.fft.rfft(y, n) * np.fft.rfft(_EQ_FIR, n), n)
+    y = y[len(_EQ_FIR) // 2:len(_EQ_FIR) // 2 + len(x)] * _VOICE_GAIN
+    peak = np.max(np.abs(y))
+    if peak > 1.0:
+        y = y / peak
+    return to_pcm16(y)
 
 
 # --- Attesa sintesi + effetto (usato dal worker) ---------------------------
@@ -209,15 +229,24 @@ def _wait_pcm(text, fut):
         state.timing["attesa_sintesi_max"] = max(wait, state.timing.get("attesa_sintesi_max", 0.0))
     if len(pcm) == 0:
         return None
-    return _apply_spaceship_effect(pcm, config.EDGE_SAMPLE_RATE, config.DSP_CARRIER_FREQ,
-                                   config.DSP_MOD_DEPTH, config.DSP_DELAY_MS, config.DSP_DECAY,
-                                   config.DSP_DRIVE)
+    return _apply_voice_effect(pcm)
 
 
 # --- API pubblica della coda TTS -------------------------------------------
+def avvia_sintesi(text):
+    """Avvia subito la sintesi Edge in background; il PCM si ritira con pcm_sintesi()."""
+    return asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop)
+
+
+def pcm_sintesi(text, fut):
+    """PCM int16 (con effetto voce) della sintesi avviata, None se interrotta.
+    Per chi non suona sugli altoparlanti del PC (il server web)."""
+    return _wait_pcm(text, fut)
+
+
 def say(text, done=None, timeout=None):
     """Avvia subito la sintesi e accoda la frase; blocca solo se la coda e' piena."""
-    fut = asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop)
+    fut = avvia_sintesi(text)
     try:
         state.tts_queue.put((text, fut, done), timeout=timeout)
     except queue.Full:

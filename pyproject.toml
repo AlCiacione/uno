@@ -12,10 +12,9 @@ dependencies = [
     "pynput>=1.8.2",
     "requests>=2.34.2",
     "sounddevice>=0.5.6",
-    "torch>=2.14.0",
-    "edge-tts>=7.2.8",
+    "edge-tts>=7.3.1",
     "miniaudio>=1.71",
-    "torchaudio>=2.11.0",
+    "onnxruntime>=1.22.0",
     "packaging>=26.3",
 ]
 
@@ -25,17 +24,6 @@ uno-2-0 = "uno.main:main"
 [build-system]
 requires = ["uv_build>=0.12.13,<0.13.0"]
 build-backend = "uv_build"
-
-# Silero VAD gira su CPU e Whisper sta su Groq: nessuna CUDA. L'indice CPU
-# porta torch da ~2,9 GB a ~200 MB. Serve un `uv sync` per applicarlo.
-[tool.uv.sources]
-torch = { index = "pytorch-cpu" }
-torchaudio = { index = "pytorch-cpu" }
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
 
 [tool.uv.build-backend]
 module-name = "uno"

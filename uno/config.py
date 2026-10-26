@@ -24,6 +24,12 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = "openai/gpt-oss-120b"
 GROQ_MODEL_FALLBACK = "qwen/qwen3.8-27b"   # usato se GROQ_MODEL non risponde
+# Riserva contro le code di Groq: se GROQ_MODEL non ha scritto nulla dopo
+# LLM_RISERVA_DOPO secondi parte la stessa richiesta qui, e vince il piu' rapido.
+# Misurato il 26/10/2026: gpt-oss-120b mediana ~0,45 s ma picchi di 2,6-4 s;
+# gpt-oss-20b ~0,4 s. Qwen3.8 non va bene: ragiona sempre, 16-17 s.
+GROQ_MODEL_RISERVA = "openai/gpt-oss-20b"
+LLM_RISERVA_DOPO = 1.0
 GROQ_REASONING_EFFORT_SIMPLE = "low"       # sforzo di ragionamento per richieste semplici
 GROQ_REASONING_EFFORT_COMPLEX = "high"     # sforzo di ragionamento per richieste complesse
 GROQ_REASONING_FORMAT = "hidden"  # il reasoning non deve mai finire nel TTS
@@ -69,7 +75,7 @@ CODING_TRIGGERS_EXACT = ["bug"]
 
 # --- Audio: VAD (locale) + Whisper (STT via Groq) ---
 SAMPLE_RATE = 16000
-VAD_SILENCE_DURATION = 0.40
+VAD_SILENCE_DURATION = 0.30               # silenzio che chiude la frase: piu' basso = risposta prima, ma rischio di tagliare le pause
 VAD_CONFIDENCE_THRESHOLD = 0.5
 RECORD_MAX_WAIT_SECONDS = 12          # tetto massimo alla durata di una registrazione
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"   # modello STT usato via Groq
@@ -86,7 +92,7 @@ EDGE_PITCH = "-10Hz"                  # registro: +0Hz ~224 Hz; oltre -20Hz dive
 EDGE_SAMPLE_RATE = 24000              # frequenza nativa dei chunk MP3 restituiti da Edge
 EDGE_CONNECT_TIMEOUT = 5              # apertura connessione: fallire in fretta se la rete e' giu'
 # Silenzio massimo tra due blocchi audio prima di ripiegare sulla voce SAPI
-# (tts._wait_pcm). In condizioni normali i blocchi arrivano di continuo.
+# (tts._edge_blocchi). In condizioni normali i blocchi arrivano di continuo.
 EDGE_RECEIVE_TIMEOUT = 10
 # Timbro PDA, misurato il 26/10/2026 su tre battute originali: la firma e' un
 # comb a feedback (risonatore metallico) da 2,61 ms, cioe' picchi a ~383 Hz e

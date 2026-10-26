@@ -3,6 +3,7 @@
 `python -m uno.llm.test_groq_client` dalla root del progetto.
 """
 import os
+import time
 import types
 from unittest.mock import patch
 
@@ -74,7 +75,49 @@ def demo():
         raise AssertionError("dopo aver parlato l'errore deve risalire, non ritentare")
     assert len(calls) == 1, "niente retry dopo aver emesso audio"
 
+    _demo_riserva()
     print("ok")
+
+
+class _Lento:
+    """Stream finto: attende 'ritardo' prima del primo chunk; registra la close()."""
+
+    def __init__(self, testo, ritardo=0.0, errore=False):
+        self.testo, self.ritardo, self.errore, self.chiuso = testo, ritardo, errore, False
+
+    def __iter__(self):
+        yield types.SimpleNamespace(choices=[types.SimpleNamespace(
+            delta=types.SimpleNamespace(content=None, tool_calls=None))])  # solo 'role': non decide
+        time.sleep(self.ritardo)
+        if self.errore:
+            raise _parse_error()
+        if not self.chiuso:
+            yield _chunk(self.testo)
+
+    def close(self):
+        self.chiuso = True
+
+
+def _demo_riserva():
+    """Gara principale/riserva con LLM_RISERVA_DOPO a 0,1 s."""
+    def gara(p, r):
+        out = list(gc._stream_con_riserva(lambda: p, lambda: r))
+        return "".join(c.choices[0].delta.content or "" for c in out)
+
+    with patch.object(gc.config, "LLM_RISERVA_DOPO", 0.1):
+        p, r = _Lento("principale"), _Lento("riserva")
+        assert gara(p, r) == "principale"            # risponde subito: la riserva non parte
+        p, r = _Lento("principale", ritardo=0.5), _Lento("riserva")
+        assert gara(p, r) == "riserva" and p.chiuso  # in coda: vince la riserva, la principale si chiude
+        p, r = _Lento("principale", errore=True, ritardo=0.3), _Lento("riserva", ritardo=0.05)
+        assert gara(p, r) == "riserva"               # errore della principale assorbito dalla riserva
+        p, r = _Lento("p", errore=True, ritardo=0.3), _Lento("r", errore=True, ritardo=0.3)
+        try:
+            gara(p, r)
+        except APIError:
+            pass
+        else:
+            raise AssertionError("se falliscono entrambe l'errore deve risalire")
 
 
 if __name__ == "__main__":

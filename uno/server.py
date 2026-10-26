@@ -10,7 +10,8 @@ GET /ping: {"ok": true}, per provare indirizzo e token dall'app.
 POST /chiedi: corpo = audio registrato (webm/ogg/mp4/m4a/wav) oppure testo
 (text/plain). Risposta in streaming NDJSON, una riga per evento:
   {"utente": "..."}                 trascrizione di cio' che si e' detto
-  {"testo": "...", "audio": "..."}  una frase + PCM int16 mono 24 kHz in base64
+  {"testo": "...", "audio": "..."}  inizio di una frase + PCM int16 mono 24 kHz in base64
+  {"audio": "..."}                  seguito della stessa frase, man mano che si sintetizza
   {"fine": true} | {"errore": "..."}
 """
 import base64
@@ -125,9 +126,12 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             while (voce := frasi.get()) is not None:
                 frase, fut = voce
-                pcm = tts.pcm_sintesi(frase, fut)
-                if pcm is not None:
-                    self._riga({"testo": frase, "audio": base64.b64encode(pcm.tobytes()).decode()})
+                # Il primo blocco porta anche il testo; gli altri solo audio.
+                riga = {"testo": frase}
+                for pcm in tts.blocchi_sintesi(frase, fut):
+                    riga["audio"] = base64.b64encode(pcm.tobytes()).decode()
+                    self._riga(riga)
+                    riga = {}
             self._riga({"fine": True})
         except BaseException:
             # Client sparito (o altro errore): ferma l'LLM e svuota la coda, cosi'

@@ -53,7 +53,7 @@ public class UnoService extends Service {
     static volatile Stato stato = Stato.PRONTO;
 
     private static final int SR_MIC = 16000, SR_VOCE = 24000, BLOCCO = 512;  // 512 campioni = 32 ms
-    private static final int SILENZIO_MS = 900, MAX_ATTESA_MS = 8000, MAX_PARLATO_MS = 30000;
+    private static final int SILENZIO_MS = 600, MAX_ATTESA_MS = 8000, MAX_PARLATO_MS = 30000;
     private static final double SOGLIA_MIN = 0.008;  // RMS minimo del parlato (VOICE_RECOGNITION, senza AGC)
     private static final String CANALE = "uno";
 
@@ -201,7 +201,7 @@ public class UnoService extends Service {
                         voce.play();
                         imposta(Stato.PARLA, null);
                     }
-                    nota(m.optString("testo"));
+                    if (m.has("testo")) nota(m.getString("testo"));  // le righe di seguito portano solo audio
                     // write() blocca finche' c'e' posto nel buffer: la lettura segue il ritmo della voce.
                     voce.write(pcm, 0, pcm.length);
                     frame += pcm.length / 2;

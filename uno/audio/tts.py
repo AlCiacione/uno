@@ -1,5 +1,5 @@
-"""Sintesi vocale: coda TTS asincrona con voce Edge online e fallback SAPI
-offline, effetto DSP "PDA" applicato prima della riproduzione."""
+"""Sintesi vocale: coda TTS asincrona con voce Edge online (in streaming: si
+suona mentre l'mp3 arriva) e fallback SAPI offline, effetto DSP "PDA"."""
 import asyncio
 import concurrent.futures
 import os
@@ -52,16 +52,23 @@ threading.Thread(target=_run_loop, daemon=True).start()
 
 
 # --- Sintesi Edge (online) -----------------------------------------------
-async def _synth_coro(text):
-    """Chiama Edge TTS e restituisce l'mp3 completo in memoria (nessuno streaming a valle)."""
+async def _synth_coro(text, sink=None):
+    """Chiama Edge TTS: ogni pezzo di mp3 va subito in `sink` (queue.Queue, None
+    = fine, sempre inviato) e a fine sintesi ritorna l'mp3 completo."""
     comm = edge_tts.Communicate(text, config.EDGE_VOICE, rate=config.EDGE_RATE,
                                 volume=config.EDGE_VOLUME, pitch=config.EDGE_PITCH,
                                 connect_timeout=config.EDGE_CONNECT_TIMEOUT,
                                 receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
     buf = bytearray()
-    async for chunk in comm.stream():
-        if chunk["type"] == "audio":
-            buf += chunk["data"]
+    try:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                buf += chunk["data"]
+                if sink is not None:
+                    sink.put(chunk["data"])
+    finally:
+        if sink is not None:
+            sink.put(None)
     return bytes(buf)
 
 
@@ -134,43 +141,99 @@ _EQ_FIR = _eq_fir(config.DSP_EQ, config.EDGE_SAMPLE_RATE)
 _VOICE_GAIN = 0.8
 
 
+def _limita(y, soglia=0.8):
+    """Limitatore morbido: sotto soglia invariato, sopra comprime verso 1 con tanh.
+    In streaming non si conosce il picco della frase, quindi niente normalizzazione."""
+    a = np.abs(y)
+    sopra = a > soglia
+    y[sopra] = np.sign(y[sopra]) * (soglia + (1 - soglia) * np.tanh((a[sopra] - soglia) / (1 - soglia)))
+    return y
+
+
+class _EffettoVoce:
+    """Comb a feedback (risonatore metallico) + EQ, a blocchi e con stato: i
+    blocchi di una frase escono identici a quelli calcolati in un colpo solo."""
+
+    def __init__(self, sample_rate=config.EDGE_SAMPLE_RATE):
+        """Stato vuoto per una frase nuova."""
+        self.d = max(1, round(config.DSP_COMB_MS * sample_rate / 1000))
+        self.g = config.DSP_COMB_FEEDBACK
+        self.y_coda = np.zeros(self.d, np.float32)              # ultime d uscite del comb
+        self.x_coda = np.zeros(len(_EQ_FIR) - 1, np.float32)    # ultimi ingressi dell'EQ
+        self.ritardo = len(_EQ_FIR) // 2                        # ritardo di gruppo del FIR
+        self.da_scartare = self.ritardo                         # quanto ne resta da scartare in testa
+
+    def processa(self, audio, fine=False):
+        """PCM int16 -> PCM int16. Con fine=True svuota anche la coda del FIR."""
+        x = audio.astype(np.float32) / 32768.0
+        # y[n] = x[n] + g*y[n-d], a blocchi di d campioni: ogni blocco dipende solo
+        # dal precedente, cosi' il ciclo Python fa len/d giri invece di len.
+        d = self.d
+        y = np.concatenate([self.y_coda, np.zeros(len(x), np.float32)])
+        for i in range(0, len(x), d):
+            seg = x[i:i + d]
+            y[i + d:i + d + len(seg)] = seg + self.g * y[i:i + len(seg)]
+        self.y_coda = y[-d:].copy()
+        y = y[d:]
+        if fine:
+            y = np.concatenate([y, np.zeros(self.ritardo, np.float32)])
+        # EQ overlap-save via FFT; lunghezza a potenza di 2, con lunghezze
+        # "storte" la FFT costa quasi il doppio.
+        buf = np.concatenate([self.x_coda, y])
+        self.x_coda = buf[len(buf) - len(self.x_coda):].copy()
+        n = 1 << (len(buf) - 1).bit_length()
+        z = np.fft.irfft(np.fft.rfft(buf, n) * np.fft.rfft(_EQ_FIR, n), n)[len(_EQ_FIR) - 1:len(buf)]
+        k = min(self.da_scartare, len(z))
+        self.da_scartare -= k
+        return to_pcm16(_limita(z[k:] * _VOICE_GAIN))
+
+
 def _apply_voice_effect(audio, sample_rate=config.EDGE_SAMPLE_RATE):
-    """Comb a feedback (risonatore metallico) + EQ al PCM int16; ritorna PCM int16."""
+    """Effetto voce su una frase intera (PCM int16 -> PCM int16)."""
     if len(audio) == 0:
         return audio
-    x = audio.astype(np.float32) / 32768.0
-    # y[n] = x[n] + g*y[n-d], a blocchi di d campioni: ogni blocco dipende solo
-    # dal precedente, cosi' il ciclo Python fa len/d giri invece di len.
-    d = max(1, round(config.DSP_COMB_MS * sample_rate / 1000))
-    g = config.DSP_COMB_FEEDBACK
-    y = np.zeros(len(x) + d, np.float32)
-    for i in range(0, len(x), d):
-        seg = x[i:i + d]
-        y[i + d:i + d + len(seg)] = seg + g * y[i:i + len(seg)]
-    y = y[d:]
-    # EQ via FFT ('same': si scarta il ritardo di gruppo del FIR); lunghezza a
-    # potenza di 2, con lunghezze "storte" la FFT costa quasi il doppio.
-    n = 1 << (len(y) + len(_EQ_FIR) - 2).bit_length()
-    y = np.fft.irfft(np.fft.rfft(y, n) * np.fft.rfft(_EQ_FIR, n), n)
-    y = y[len(_EQ_FIR) // 2:len(_EQ_FIR) // 2 + len(x)] * _VOICE_GAIN
-    peak = np.max(np.abs(y))
-    if peak > 1.0:
-        y = y / peak
-    return to_pcm16(y)
+    return _EffettoVoce(sample_rate).processa(audio, fine=True)
 
 
-# --- Attesa sintesi + effetto (usato dal worker) ---------------------------
-def _edge_pcm(fut):
-    """Attende una sintesi Edge gia' avviata e ne decodifica l'mp3 in PCM
-    int16. Ritorna None se il turno viene interrotto; rilancia l'eccezione di
-    Edge (NoAudioReceived, errori di rete...) al chiamante."""
-    while not concurrent.futures.wait([fut], timeout=0.05).done:
-        if state.stop_event.is_set():
-            return None
-    mp3 = fut.result()
-    decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
-                               nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
-    return np.array(decoded.samples, dtype=np.int16)
+# --- Attesa sintesi + effetto (usato dal worker e dal server) ----------------
+def _decodifica(mp3):
+    """mp3 (anche troncato: i frame incompleti in coda si scartano) -> PCM int16."""
+    d = miniaudio.decode(bytes(mp3), output_format=miniaudio.SampleFormat.SIGNED16,
+                         nchannels=1, sample_rate=config.EDGE_SAMPLE_RATE)
+    return np.array(d.samples, dtype=np.int16)
+
+
+def _edge_blocchi(fut):
+    """PCM grezzo di una sintesi Edge gia' avviata, a blocchi man mano che
+    arriva l'mp3: Edge manda i pezzi dopo ~0,75-0,9 s, il file completo solo
+    dopo 1,0-1,4 s (misurato il 26/10/2026). Decodificare il prefisso dell'mp3
+    da' esattamente l'inizio della decodifica completa. Esce senza altro se il
+    turno viene interrotto; a fine sintesi rilancia l'errore di Edge."""
+    mp3, usciti, decodificati = bytearray(), 0, 0
+    while True:
+        try:
+            pezzo = fut.sink.get(timeout=0.05)
+        except queue.Empty:
+            if state.stop_event.is_set() or fut.cancelled():
+                return
+            continue
+        if pezzo is None:
+            break
+        mp3 += pezzo
+        # Il primo pezzo subito (latenza), poi a gruppi di ~0,5 s di audio:
+        # ogni decodifica riparte dall'inizio dell'mp3.
+        if usciti and len(mp3) - decodificati < 2880:
+            continue
+        decodificati = len(mp3)
+        pcm = _decodifica(mp3)
+        if len(pcm) > usciti:
+            yield pcm[usciti:]
+            usciti = len(pcm)
+    fut.result()  # NoAudioReceived, errori di rete, CancelledError
+    if len(mp3) > decodificati:
+        pcm = _decodifica(mp3)
+        if len(pcm) > usciti:
+            yield pcm[usciti:]
 
 
 def _fallback_sapi(text, e):
@@ -184,64 +247,83 @@ def _fallback_sapi(text, e):
     return _sapi_pcm(text)
 
 
-def _wait_pcm(text, fut):
-    """Attende la sintesi gia' avviata da say(); None se interrotta. Se Edge
-    fallisce ripiega su SAPI. Aggiorna state.timing['attesa_sintesi_max'].
-    Ritorna il PCM gia' passato dall'effetto DSP."""
-    t0 = time.perf_counter()
+def _edge_o_sapi(text, fut):
+    """PCM grezzo della frase: Edge in streaming; SAPI se Edge fallisce prima
+    di aver dato audio. Una volta uscito audio Edge la voce non cambia piu':
+    un errore a meta' frase la tronca e basta."""
     if _sapi_latched:
         # Un chunk precedente di questo turno e' gia' ripiegato su SAPI: non
         # ritentiamo Edge, cosi' l'intera risposta esce con una voce sola.
         fut.cancel()
-        pcm = _sapi_pcm(text)
-    else:
+        yield _sapi_pcm(text)
+        return
+    emesso = False
+    for tentativo in (1, 2):
         try:
-            pcm = _edge_pcm(fut)
+            for pcm in _edge_blocchi(fut):
+                emesso = True
+                yield pcm
+            if emesso or state.stop_event.is_set():
+                if emesso and tentativo == 2:
+                    logger.debug("Edge vuoto al primo colpo, recuperato al retry")
+                return
+            raise NoAudioReceived()  # stream chiuso senza audio
         except concurrent.futures.CancelledError:
-            return None
-        except NoAudioReceived:
+            return
+        except NoAudioReceived as e:
             # Edge e' raggiungibile ma QUESTA richiesta e' tornata senza audio
             # (capita a volte con piu' sintesi in parallelo). Non e' un guasto di
             # rete: ritentiamo una volta con una richiesta fresca prima di
             # cambiare voce, cosi' un vuoto transitorio non fa uscire un chunk
             # con la voce di riserva mentre i vicini no.
-            try:
-                pcm = _edge_pcm(asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop))
-            except concurrent.futures.CancelledError:
-                return None
-            except Exception as e:
-                pcm = _fallback_sapi(text, e)
-            else:
-                if pcm is None:
-                    return None  # turno interrotto durante il retry
-                if len(pcm) == 0:
-                    pcm = _fallback_sapi(text, NoAudioReceived())  # vuoto anche al retry
-                else:
-                    logger.debug("Edge vuoto al primo colpo, recuperato al retry")
+            if tentativo == 2:
+                yield _fallback_sapi(text, e)
+                return
+            fut = avvia_sintesi(text)
         except Exception as e:
-            pcm = _fallback_sapi(text, e)
-        if pcm is None:
-            return None
-    # La prima frase del ciclo e' gia' misurata da primo_audio: qui conta la
-    # pausa tra una frase e l'altra.
-    if "primo_audio" in state.timing:
-        wait = time.perf_counter() - t0
-        state.timing["attesa_sintesi_max"] = max(wait, state.timing.get("attesa_sintesi_max", 0.0))
-    if len(pcm) == 0:
-        return None
-    return _apply_voice_effect(pcm)
+            if emesso:
+                logger.warning(f"Edge interrotto a meta' frase ({e!r}): frase troncata")
+            else:
+                yield _fallback_sapi(text, e)
+            return
+
+
+def _blocchi(text, fut):
+    """PCM con effetto voce, a blocchi, della frase avviata da say(); si ferma
+    se il turno viene interrotto. Aggiorna state.timing['attesa_sintesi_max']."""
+    t0 = time.perf_counter()
+    fx = _EffettoVoce()
+    primo = True
+    for pcm in _edge_o_sapi(text, fut):
+        if len(pcm) == 0:
+            continue
+        if primo:
+            primo = False
+            # La prima frase del ciclo e' gia' misurata da primo_audio: qui conta
+            # la pausa tra una frase e l'altra.
+            if "primo_audio" in state.timing:
+                wait = time.perf_counter() - t0
+                state.timing["attesa_sintesi_max"] = max(wait, state.timing.get("attesa_sintesi_max", 0.0))
+        yield fx.processa(pcm)
+    if not primo and not state.stop_event.is_set():
+        coda = fx.processa(np.zeros(0, np.int16), fine=True)
+        if len(coda):
+            yield coda
 
 
 # --- API pubblica della coda TTS -------------------------------------------
 def avvia_sintesi(text):
-    """Avvia subito la sintesi Edge in background; il PCM si ritira con pcm_sintesi()."""
-    return asyncio.run_coroutine_threadsafe(_synth_coro(text), _loop)
+    """Avvia subito la sintesi Edge in background; l'audio si ritira con blocchi_sintesi()."""
+    sink = queue.Queue()
+    fut = asyncio.run_coroutine_threadsafe(_synth_coro(text, sink), _loop)
+    fut.sink = sink
+    return fut
 
 
-def pcm_sintesi(text, fut):
-    """PCM int16 (con effetto voce) della sintesi avviata, None se interrotta.
-    Per chi non suona sugli altoparlanti del PC (il server web)."""
-    return _wait_pcm(text, fut)
+def blocchi_sintesi(text, fut):
+    """PCM int16 (con effetto voce) della sintesi avviata, a blocchi man mano
+    che arriva. Per chi non suona sugli altoparlanti del PC (il server)."""
+    return _blocchi(text, fut)
 
 
 def say(text, done=None, timeout=None):
@@ -297,20 +379,20 @@ def _worker(stream):
             try:
                 if text is None or state.stop_event.is_set():
                     continue
-                chunk = _wait_pcm(text, fut)
-                if chunk is None or state.stop_event.is_set():
-                    continue
-                state.timing.setdefault("primo_audio", time.perf_counter())
-                if state.muted:
-                    continue
-                # Scrittura a blocchi da 0.1 s: barge-in reattivo anche a
-                # meta' frase (stream.write blocca tutto il buffer).
-                for i in range(0, len(chunk), block):
-                    if state.stop_event.is_set() or state.muted:
+                for chunk in _blocchi(text, fut):
+                    if state.stop_event.is_set():
                         break
-                    b = chunk[i:i + block]
-                    state.tts_level = float(np.sqrt(np.mean((b.astype(np.float32) / 32768.0) ** 2)))
-                    stream.write(b)
+                    state.timing.setdefault("primo_audio", time.perf_counter())
+                    if state.muted:
+                        continue
+                    # Scrittura a blocchi da 0.1 s: barge-in reattivo anche a
+                    # meta' frase (stream.write blocca tutto il buffer).
+                    for i in range(0, len(chunk), block):
+                        if state.stop_event.is_set() or state.muted:
+                            break
+                        b = chunk[i:i + block]
+                        state.tts_level = float(np.sqrt(np.mean((b.astype(np.float32) / 32768.0) ** 2)))
+                        stream.write(b)
             except Exception as e:
                 logger.error(f"Errore TTS: {e}")
             finally:

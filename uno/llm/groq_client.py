@@ -1,5 +1,7 @@
 """Client LLM: routing tra provider (Groq/DeepSeek), streaming a frasi TTS-ready e loop tool-call."""
 import json
+import queue
+import threading
 import time
 
 from openai import APIError, APITimeoutError
@@ -67,6 +69,81 @@ def _create_completion(client, extra_body, **kwargs):
     raise last_err
 
 
+# --- Richiesta di riserva contro le code di Groq ------------------------------
+_FINE = object()
+
+
+def _utile(chunk):
+    """True se il chunk porta testo o tool-call (i primi chunk di solo 'role' no)."""
+    if not chunk.choices or chunk.choices[0].delta is None:
+        return False
+    d = chunk.choices[0].delta
+    return bool(d.content or d.tool_calls)
+
+
+def _stream_con_riserva(crea, crea_riserva):
+    """Stream LLM con richiesta di riserva. Groq a volte tiene in coda
+    gpt-oss-120b per 2-4 s prima del primo token (mediana ~0,45 s, misurato il
+    26/10/2026): se dopo LLM_RISERVA_DOPO non e' arrivato nulla di utile parte
+    la stessa richiesta sul modello di riserva, e vince chi scrive per primo.
+    L'altra viene chiusa. Un errore prima della scelta risale solo se non c'e'
+    un'altra richiesta ancora in corsa."""
+    q = queue.Queue()
+    aperti, scelto = {}, []
+
+    def corri(nome, f):
+        """Thread: inoltra i chunk di una richiesta finche' non perde la gara."""
+        try:
+            s = f()
+            aperti[nome] = s
+            for ch in s:
+                if scelto and scelto[0] != nome:
+                    s.close()
+                    return
+                q.put((nome, ch))
+            q.put((nome, _FINE))
+        except Exception as e:
+            q.put((nome, e))
+
+    threading.Thread(target=corri, args=("principale", crea), daemon=True).start()
+    in_corsa, t0 = 1, time.perf_counter()
+    while True:
+        attesa = None
+        if not scelto and in_corsa == 1 and "riserva" not in aperti and crea_riserva:
+            attesa = max(0.0, config.LLM_RISERVA_DOPO - (time.perf_counter() - t0))
+        try:
+            nome, x = q.get(timeout=attesa)
+        except queue.Empty:
+            logger.info(f"LLM: nessun token dopo {config.LLM_RISERVA_DOPO}s, parte la riserva")
+            aperti["riserva"] = None  # segna la partenza anche prima che la richiesta si apra
+            in_corsa += 1
+            threading.Thread(target=corri, args=("riserva", crea_riserva), daemon=True).start()
+            continue
+        if not scelto:
+            if isinstance(x, Exception) or x is _FINE:
+                in_corsa -= 1
+                if in_corsa > 0:
+                    continue  # l'altra richiesta e' ancora viva
+                if isinstance(x, Exception):
+                    raise x
+                return
+            if not _utile(x):
+                continue
+            scelto.append(nome)
+            if nome == "riserva":
+                logger.info("LLM: ha risposto prima la riserva")
+            perdente = aperti.get("riserva" if nome == "principale" else "principale")
+            if perdente is not None:
+                perdente.close()
+        if nome != scelto[0]:
+            continue
+        if x is _FINE:
+            return
+        if isinstance(x, Exception):
+            raise x
+        yield x
+
+
 # --- Parsing argomenti tool-call -------------------------------------------
 def _parse_tool_args(raw_args):
     """Argomenti di una tool_call: JSON-decodificati se arrivano come stringa,
@@ -96,12 +173,15 @@ def _stream_and_speak(client, model, extra, use_tools):
         spoken = False
 
         try:
-            stream = _create_completion(
-                client=client, extra_body=extra, model=model, messages=history.messages,
-                tools=TOOLS_SCHEMA if use_tools else None,
-                temperature=config.LLM_TEMPERATURE, top_p=config.LLM_TOP_P,
-                max_tokens=config.LLM_MAX_TOKENS, stream=True,
-            )
+            kwargs = dict(client=client, extra_body=extra, messages=history.messages,
+                          tools=TOOLS_SCHEMA if use_tools else None,
+                          temperature=config.LLM_TEMPERATURE, top_p=config.LLM_TOP_P,
+                          max_tokens=config.LLM_MAX_TOKENS, stream=True)
+            stream = _create_completion(model=model, **kwargs) if not (
+                client is providers.groq and model == config.GROQ_MODEL and config.GROQ_MODEL_RISERVA
+            ) else _stream_con_riserva(
+                lambda: _create_completion(model=model, **kwargs),
+                lambda: _create_completion(model=config.GROQ_MODEL_RISERVA, **kwargs))
 
             for chunk in stream:
                 if state.stop_event.is_set():

@@ -41,8 +41,19 @@ def demo():
     # Voce di riserva: PCM non vuoto, senza riprodurlo.
     assert len(tts._sapi_pcm("Ciao, prova della voce di riserva.")) > 0
 
-    # Scelta della voce, chunk per chunk. Offline: _edge_pcm restituisce un
-    # array (audio Edge) o solleva; l'engine effettivamente usato viene
+    # Effetto voce a blocchi: stesso audio che in un colpo solo (lo streaming
+    # non deve cambiare il suono), qualunque sia il taglio dei blocchi.
+    rng = np.random.default_rng(0)
+    voce = (rng.standard_normal(24000) * 3000).astype(np.int16)
+    intero = tts._apply_voice_effect(voce)
+    fx, tagli = tts._EffettoVoce(), [0, 1, 700, 2880, 9000, 24000]
+    pezzi = [fx.processa(voce[a:b]) for a, b in zip(tagli, tagli[1:])] + [fx.processa(voce[:0], fine=True)]
+    a_blocchi = np.concatenate(pezzi)
+    assert len(a_blocchi) == len(intero) == len(voce), (len(a_blocchi), len(intero))
+    assert np.abs(a_blocchi.astype(int) - intero.astype(int)).max() <= 1
+
+    # Scelta della voce, chunk per chunk. Offline: _edge_blocchi produce
+    # blocchi di audio Edge o solleva; l'engine effettivamente usato viene
     # registrato in `engines`. Copre: (1) NoAudioReceived su un chunk mentre
     # Edge e' su -> retry Edge, niente switch di voce; (2) retry vuoto o rete
     # giu -> SAPI agganciata per il resto della risposta (una voce sola).
@@ -50,7 +61,7 @@ def demo():
     _EMPTY = np.zeros(0, dtype=np.int16)
 
     def _play(n_chunks, edge_outcomes):
-        """Riproduce n_chunks. edge_outcomes: coda di esiti di _edge_pcm (array
+        """Riproduce n_chunks. edge_outcomes: coda di esiti di _edge_blocchi (array
         o eccezione), consumata solo quando un chunk prova davvero Edge (i chunk
         agganciati a SAPI non la toccano). Ritorna (motori usati, stato latch)."""
         engines, seq = [], iter(edge_outcomes)
@@ -59,22 +70,21 @@ def demo():
             out = next(seq)
             if isinstance(out, BaseException):
                 raise out
-            if len(out) > 0:  # audio vero = voce Edge; array vuoto non conta
+            if len(out) > 0:  # audio vero = voce Edge; array vuoto = stream senza audio
                 engines.append("edge")
-            return out
+                return iter([out])
+            return iter([])
 
         def fake_sapi(_t):
             engines.append("sapi")
             return np.ones(2, dtype=np.int16)
 
         tts.drain_pending()
-        with mock.patch.object(tts, "_edge_pcm", fake_edge), \
+        with mock.patch.object(tts, "_edge_blocchi", fake_edge), \
              mock.patch.object(tts, "_sapi_pcm", fake_sapi), \
-             mock.patch.object(tts, "_synth_coro", lambda t: None), \
-             mock.patch.object(tts.asyncio, "run_coroutine_threadsafe", lambda coro, loop: None), \
-             mock.patch.object(tts, "_apply_voice_effect", lambda pcm, *a, **k: pcm):
+             mock.patch.object(tts, "avvia_sintesi", lambda t: cf.Future()):
             for i in range(n_chunks):
-                tts._wait_pcm(f"c{i}", cf.Future())
+                list(tts._blocchi(f"c{i}", cf.Future()))
         return engines, tts._sapi_latched
 
     # (1) primo chunk vuoto ma Edge su: il retry recupera -> resta Edge, niente latch.

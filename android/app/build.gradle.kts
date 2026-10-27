@@ -18,8 +18,8 @@ android {
         applicationId = "it.ciacio.uno"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         buildConfigField("String", "UNO_URL", "\"${uno.getProperty("uno.url", "http://192.168.1.2:8765")}\"")
         buildConfigField("String", "UNO_TOKEN", "\"${uno.getProperty("uno.token", "")}\"")
     }

@@ -109,7 +109,8 @@ EARCON_VOLUME = 0.25                  # suoni di interfaccia (0-1), rispetto all
 # --- Tool ---
 DEFAULT_CITY = "Venezia"              # citta' usata quando il tool meteo non ne riceve una
 MAX_TOOL_OUTPUT_CHARS = 3000          # troncamento dell'output di un tool prima di rientrare nel prompt
-SLOW_TOOLS = {"search_web", "wolfram_alpha", "python", "pc"}  # segnalati come "in corso" in UI
+LEGGI_PAGINA_MAX_CHARS = 12000        # una pagina intera: ~3.000 token, spiccioli anche su DeepSeek
+SLOW_TOOLS = {"search_web", "leggi_pagina", "wolfram_alpha", "python", "pc"}  # segnalati come "in corso" in UI
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 

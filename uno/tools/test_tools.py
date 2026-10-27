@@ -9,12 +9,13 @@ logging.disable(logging.CRITICAL)
 
 from uno import config
 from uno.core import state
-from uno.tools.tools import calculate, memoria, memoria_prompt, pc, promemoria
+from uno.tools.tools import calculate, leggi_pagina, memoria, memoria_prompt, pc, promemoria
 
 
 def demo():
     assert calculate("2+2") == "Risultato: 4"
     assert calculate("9**9**9").startswith("Espressione non valida")
+    assert leggi_pagina('https://a b"c') == "Errore: URL non valido."  # nessuna chiamata di rete
     # Memoria su file temporaneo: quello reale non va mai toccato.
     reale, tmp = config.MEMORIA_FILE, tempfile.mkdtemp()
     config.MEMORIA_FILE = os.path.join(tmp, "memoria.json")

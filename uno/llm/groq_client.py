@@ -20,22 +20,35 @@ history = ConversationManager(config.SYSTEM_PROMPT)
 
 
 # --- Selezione provider ---------------------------------------------------
+_GROQ_EXTRA = {"reasoning_effort": config.GROQ_REASONING_EFFORT, "reasoning_format": config.GROQ_REASONING_FORMAT}
+
+
 def _select_provider(user_text):
-    """Sempre Groq: il coding pesante su DeepSeek e' stato tolto (non serviva)."""
-    return providers.groq, config.GROQ_MODEL, {"reasoning_effort": config.GROQ_REASONING_EFFORT,
-                                                "reasoning_format": config.GROQ_REASONING_FORMAT}
+    """Modello principale da config.LLM_PROVIDER; Groq se DeepSeek non e' configurato."""
+    if config.LLM_PROVIDER == "deepseek" and providers.deepseek is not None:
+        return providers.deepseek, config.DEEPSEEK_MODEL, {}
+    return providers.groq, config.GROQ_MODEL, _GROQ_EXTRA
+
+
+def _ripiega_su_groq(err, kwargs):
+    """DeepSeek giu' o senza credito: la stessa richiesta va a Groq invece di fallire."""
+    logger.warning(f"DeepSeek non disponibile ({err!r}): ripiego su Groq")
+    kwargs["model"] = config.GROQ_MODEL
+    return _create_completion(client=providers.groq, extra_body=_GROQ_EXTRA, **kwargs)
 
 
 # --- Completion con retry/fallback ----------------------------------------
 def _create_completion(client, extra_body, **kwargs):
-    """Chiamata non-streaming/streaming con retry su errori transitori e
-    fallback reattivo Groq -> modello di riserva su 429."""
+    """Chiamata non-streaming/streaming con retry su errori transitori,
+    fallback reattivo Groq -> modello di riserva su 429 e DeepSeek -> Groq."""
     last_err = None
     for attempt in range(config.MAX_RETRIES + 1):
         try:
             return client.chat.completions.create(extra_body=extra_body or None, **kwargs)
-        except APITimeoutError:
+        except APITimeoutError as e:
             # Gia' atteso REQUEST_TIMEOUT: ritentare raddoppia solo il silenzio.
+            if client is providers.deepseek:
+                return _ripiega_su_groq(e, kwargs)
             raise
         except APIError as e:
             last_err = e
@@ -50,7 +63,7 @@ def _create_completion(client, extra_body, **kwargs):
             if attempt < config.MAX_RETRIES:
                 time.sleep(0.5 * (attempt + 1))
 
-    # Fallback reattivo su Groq: se gpt-oss-120b va in 429, passa a Qwen 27B (bucket separato)
+    # Fallback reattivo su Groq: se gpt-oss-120b va in 429, passa a GROQ_MODEL_FALLBACK (bucket separato)
     if (getattr(last_err, "status_code", None) == 429
             and client == providers.groq
             and config.GROQ_MODEL_FALLBACK
@@ -60,8 +73,11 @@ def _create_completion(client, extra_body, **kwargs):
             f"Rate limit 429 su {kwargs.get('model')}. Fallback reattivo a {fallback_model}"
         )
         kwargs["model"] = fallback_model
-        return client.chat.completions.create(extra_body=None, **kwargs)
+        return client.chat.completions.create(extra_body=_GROQ_EXTRA, **kwargs)
 
+    # DeepSeek: credito finito (402), rete, 5xx dopo i retry -> Groq.
+    if client is providers.deepseek:
+        return _ripiega_su_groq(last_err, kwargs)
     raise last_err
 
 

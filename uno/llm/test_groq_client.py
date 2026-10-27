@@ -76,7 +76,27 @@ def demo():
     assert len(calls) == 1, "niente retry dopo aver emesso audio"
 
     _demo_riserva()
+    _demo_deepseek_giu()
     print("ok")
+
+
+def _demo_deepseek_giu():
+    """DeepSeek senza credito (402) o in timeout: la richiesta va a Groq."""
+    def client(fn):
+        return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=fn)))
+
+    def rifiuta(**k):
+        raise APIError("Insufficient Balance", httpx2.Request("POST", "https://api.deepseek.com"), body=None)
+
+    usati = []
+    groq = client(lambda **k: usati.append(k["model"]) or "risposta groq")
+    deepseek = client(rifiuta)
+    with patch.object(gc.providers, "groq", groq), patch.object(gc.providers, "deepseek", deepseek):
+        assert gc._create_completion(client=deepseek, extra_body={}, model="deepseek-flash", messages=[]) == "risposta groq"
+        assert usati == [gc.config.GROQ_MODEL], usati
+        # Senza DeepSeek configurato, il provider scelto e' Groq anche se LLM_PROVIDER dice deepseek.
+        with patch.object(gc.providers, "deepseek", None), patch.object(gc.config, "LLM_PROVIDER", "deepseek"):
+            assert gc._select_provider("ciao")[0] is groq
 
 
 class _Lento:

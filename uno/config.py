@@ -23,7 +23,7 @@ LOG_BACKUP_COUNT = 3                  # quanti file ruotati tenere in archivio
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = "openai/gpt-oss-120b"
-GROQ_MODEL_FALLBACK = "qwen/qwen3.8-27b"   # usato se GROQ_MODEL non risponde
+GROQ_MODEL_FALLBACK = "openai/gpt-oss-20b"   # su 429 di GROQ_MODEL (Qwen3.8 ragiona sempre: 16-17 s)
 # Riserva contro le code di Groq: se GROQ_MODEL non ha scritto nulla dopo
 # LLM_RISERVA_DOPO secondi parte la stessa richiesta qui, e vince il piu' rapido.
 # Misurato il 26/10/2026: gpt-oss-120b mediana ~0,45 s ma picchi di 2,6-4 s;
@@ -35,11 +35,18 @@ GROQ_REASONING_FORMAT = "hidden"  # il reasoning non deve mai finire nel TTS
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+# OpenRouter: un'unica chiave per provare piu' modelli (banco: python -m uno.banco_prompt openrouter:<modello>)
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # Gli unici ID accettati sono 'deepseek-flash' (= DeepSeek-V4.1-Flash) e
 # 'deepseek-v4-pro' (= DeepSeek-V4-Pro-0813): il numero di versione non va
 # messo nell'ID, 'deepseek-v4.1-flash' da' 400. L'alias legacy 'deepseek-chat'
 # usato prima risolveva gia' qui.
 DEEPSEEK_MODEL = "deepseek-flash"
+# Modello principale: "deepseek" (qualita' molto superiore, prima frase ~1,5 s, a
+# credito) o "groq" (gratuito, ~0,8 s, gpt-oss inventa di piu'). Banco del
+# 27/10/2026. Se DeepSeek non risponde o il credito finisce, si ripiega su Groq.
+LLM_PROVIDER = "deepseek"
 
 LLM_TEMPERATURE = 0.3                 # a 0,7 inventava orari di treni e chimica; a 0,3 no, e il tono regge (banco 27/10/2026)
 LLM_TOP_P = 0.85
@@ -200,7 +207,7 @@ RELIABILITY
 - His words come from speech recognition and may be garbled: reconstruct the likely meaning; if a key word or needed datum is missing, ask in one line.
 
 VOICE (output goes to a speech synthesizer)
-- Talk like on the phone. No lists, markdown, symbols, brackets or written formulas: formulas and units in words. Numbers in digits with decimal comma (3,14; 19:45).
+- Talk like on the phone. No lists, markdown, symbols, brackets or written formulas: formulas and units in words. Numbers always in digits, never spelled out: the voice reads them (59.776.471; 3,14; 19:45).
 - Never mention tools, files, APIs or system messages.
 
 EXAMPLES: they show the register only. Never reuse their words.

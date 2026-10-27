@@ -30,8 +30,7 @@ GROQ_MODEL_FALLBACK = "qwen/qwen3.8-27b"   # usato se GROQ_MODEL non risponde
 # gpt-oss-20b ~0,4 s. Qwen3.8 non va bene: ragiona sempre, 16-17 s.
 GROQ_MODEL_RISERVA = "openai/gpt-oss-20b"
 LLM_RISERVA_DOPO = 1.0
-GROQ_REASONING_EFFORT_SIMPLE = "low"       # sforzo di ragionamento per richieste semplici
-GROQ_REASONING_EFFORT_COMPLEX = "high"     # sforzo di ragionamento per richieste complesse
+GROQ_REASONING_EFFORT = "low"              # sforzo di ragionamento: basso, la latenza conta piu' del resto
 GROQ_REASONING_FORMAT = "hidden"  # il reasoning non deve mai finire nel TTS
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
@@ -64,14 +63,6 @@ MAX_TOOL_HOPS = 4                     # massimo di round trip tool-calling in un
 TTS_MIN_SENTENCE_CHARS = 15
 TTS_FIRST_SOFT_BREAK_CHARS = 80
 TTS_MIN_CHUNK_CHARS = 60
-
-# Routing verso DeepSeek. STEM: match a inizio parola con qualunque suffisso
-# (compila -> compilare, compilazione). EXACT: parola intera, per i termini
-# corti che come prefisso pescherebbero parole comuni (bug -> bugia, bugiardo).
-# 'programma' e 'funzione' sono stati rimossi: troppo frequenti nel parlato.
-CODING_TRIGGERS_STEM = ["codice", "script", "terminale", "powershell",
-                        "sandbox", "debug", "compila"]
-CODING_TRIGGERS_EXACT = ["bug"]
 
 # --- Audio: VAD (locale) + Whisper (STT via Groq) ---
 SAMPLE_RATE = 16000
@@ -110,7 +101,7 @@ EARCON_VOLUME = 0.25                  # suoni di interfaccia (0-1), rispetto all
 # --- Tool ---
 DEFAULT_CITY = "Venezia"              # citta' usata quando il tool meteo non ne riceve una
 MAX_TOOL_OUTPUT_CHARS = 3000          # troncamento dell'output di un tool prima di rientrare nel prompt
-SLOW_TOOLS = {"search_web", "wolfram_alpha", "run_sandbox_terminal", "pc"}  # segnalati come "in corso" in UI
+SLOW_TOOLS = {"search_web", "wolfram_alpha", "python", "pc"}  # segnalati come "in corso" in UI
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 
@@ -145,16 +136,14 @@ APP_ALIASES = {                       # nomi parlati -> eseguibile, per il tool 
     "word": "winword", "excel": "excel", "paint": "mspaint",
 }
 
-# --- Sandbox: whitelist comandi terminale ---
-SANDBOX_ALLOWED_COMMANDS = {"dir", "type", "echo", "copy", "move", "del", "mkdir",
-                             "rmdir", "findstr", "more", "cd", "ren", "cls", "where"}
-# Backtick, parentesi e quote sono vietati: senza di essi -Command non puo'
-# annidare cmdlet (es. "dir (iex 'calc')") e la whitelist sul primo token regge.
-# '~' vietato perche' os.path.join non lo espande: il confinamento path in
-# run_sandbox_terminal non lo vedrebbe, ma PowerShell lo espanderebbe alla home.
-SANDBOX_FORBIDDEN_CHARS = ["&", "|", ";", ">", "<", "%", "$", "..", ":\\", ":/",
-                            "`", "(", ")", "{", "}", "[", "]", "'", '"', "~"]
-SANDBOX_DESTRUCTIVE_COMMANDS = {"del", "rmdir"}  # richiedono conferma esplicita prima di eseguire
+# --- File e Python (uno/tools/file_e_python.py) ---
+# Sandbox libera; fuori (solo sotto la cartella utente) aprire/scrivere/spostare
+# chiede conferma, ed eliminare sposta in DA_ELIMINARE_DIR ("" = Desktop\DA ELIMINARE).
+DA_ELIMINARE_DIR = ""
+CONFERMA_VALIDA_SECONDI = 120         # un'operazione in attesa scade dopo questo tempo
+PYTHON_TIMEOUT = 60                   # secondi massimi per uno script
+PYTHON_VERSIONE = "3.12"              # gli script girano in un ambiente temporaneo di uv
+PYTHON_LIBRERIE_BASE = ["numpy", "matplotlib"]
 
 # --- Server per i widget di telefono/tablet (via Tailscale, vedi uno/server.py) ---
 # Ascolta su tutte le interfacce: da fuori casa lo si raggiunge via Tailscale

@@ -19,6 +19,8 @@ muted = False                         # menu UI: silenzia voce e suoni
 mic_level = 0.0                       # RMS dell'ultimo blocco microfono (pallino pulsante)
 tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodotto
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
+turno_utente = 0                      # contatore dei messaggi di Giacomo (per il tool 'conferma')
+testo_utente = ""                     # testo dell'ultimo messaggio di Giacomo
 
 # --- Pub-sub verso la UI Tkinter (thread-safe) ---
 ui_app = None                         # riferimento all'app UI, None finche' non e' avviata

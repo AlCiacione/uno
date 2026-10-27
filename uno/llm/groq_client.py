@@ -10,7 +10,7 @@ from .. import config, providers
 from ..audio import earcon
 from ..core import state
 from ..logging_setup import conv_logger, logger, tools_logger
-from ..text_processing import clean_text_for_tts, is_coding_request, split_ready
+from ..text_processing import clean_text_for_tts, split_ready
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 
 from . import apprendimento
@@ -21,12 +21,8 @@ history = ConversationManager(config.SYSTEM_PROMPT)
 
 # --- Selezione provider ---------------------------------------------------
 def _select_provider(user_text):
-    """Coding pesante -> DeepSeek (nessun tetto giornaliero); il resto -> Groq."""
-    coding = is_coding_request(user_text)
-    if coding and providers.deepseek is not None:
-        return providers.deepseek, config.DEEPSEEK_MODEL, {}
-    effort = config.GROQ_REASONING_EFFORT_COMPLEX if coding else config.GROQ_REASONING_EFFORT_SIMPLE
-    return providers.groq, config.GROQ_MODEL, {"reasoning_effort": effort,
+    """Sempre Groq: il coding pesante su DeepSeek e' stato tolto (non serviva)."""
+    return providers.groq, config.GROQ_MODEL, {"reasoning_effort": config.GROQ_REASONING_EFFORT,
                                                 "reasoning_format": config.GROQ_REASONING_FORMAT}
 
 
@@ -295,6 +291,9 @@ def query_llm_stream(user_text):
     history.messages[0]["content"] = config.SYSTEM_PROMPT + memoria_prompt()
     history.compact_tool_results()  # stubba i tool-result vecchi (turno di grazia)
     history.add_user(user_text)
+    # Per il tool 'conferma': esegue solo se l'ultimo messaggio VERO di Giacomo dice si'.
+    state.turno_utente += 1
+    state.testo_utente = user_text
     conv_logger.info(f"UTENTE: {user_text} (modello={model})")
 
     try:

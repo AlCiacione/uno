@@ -9,22 +9,12 @@ logging.disable(logging.CRITICAL)
 
 from uno import config
 from uno.core import state
-from uno.tools.tools import calculate, memoria, memoria_prompt, pc, promemoria, run_sandbox_terminal
+from uno.tools.tools import calculate, memoria, memoria_prompt, pc, promemoria
 
 
 def demo():
     assert calculate("2+2") == "Risultato: 4"
     assert calculate("9**9**9").startswith("Espressione non valida")
-    assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("rm -rf /")
-    assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("dir (iex 'calc')")
-    assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("dir; del x")
-    assert run_sandbox_terminal("") == "ERRORE: comando vuoto."
-    assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("bogus")
-    # Fuga dalla sandbox: path assoluti, UNC e ~ (quest'ultimo bloccato prima).
-    assert "fuori dalla sandbox" in run_sandbox_terminal("type \\Windows\\win.ini")
-    assert "fuori dalla sandbox" in run_sandbox_terminal("copy a.txt \\\\srv\\s")
-    assert "ERRORE DI SICUREZZA" in run_sandbox_terminal("type ~\\.ssh\\id_rsa")
-
     # Memoria su file temporaneo: quello reale non va mai toccato.
     reale, tmp = config.MEMORIA_FILE, tempfile.mkdtemp()
     config.MEMORIA_FILE = os.path.join(tmp, "memoria.json")

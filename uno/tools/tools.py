@@ -1,6 +1,6 @@
 """Tool richiamabili dall'LLM: meteo, ricerca web, calcolatrice, Wolfram Alpha,
-app/URL locali, sandbox file+terminale, promemoria, controllo PC (media/appunti/
-schermo) e memoria a lungo termine. AVAILABLE_TOOLS/TOOLS_SCHEMA in fondo
+app/URL locali, promemoria, controllo PC (media/appunti/schermo) e memoria a lungo
+termine; file, python e conferma stanno in file_e_python.py. AVAILABLE_TOOLS/TOOLS_SCHEMA in fondo
 espongono il dispatch e lo schema per l'LLM."""
 import ast
 import base64
@@ -10,7 +10,6 @@ import math
 import operator
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import threading
@@ -220,133 +219,6 @@ def open_url(url):
         return f"Ho aperto {url}."
     except Exception as e:
         return f"Errore apertura URL '{url}': {e}"
-
-
-# --- Conferma vocale per operazioni distruttive --------------------------
-def _ask_voice_confirmation(prompt):
-    from ..audio import earcon
-    from ..audio.tts import speak_blocking
-    from ..audio.vad import record_with_vad
-    from ..audio.whisper import transcribe_audio
-
-    earcon.play("conferma")
-    speak_blocking(prompt)
-    confirm_audio = record_with_vad(silence_duration=1.0)
-    if len(confirm_audio) == 0:
-        return None
-    response = (transcribe_audio(confirm_audio) or "").lower()
-    is_negative = any(w in response for w in ("no", "non", "annulla", "aspetta", "fermo"))
-    is_positive = any(w in response for w in ("sì", "si", "confermo", "conferma", "ok", "cancella", "elimina"))
-    return is_positive and not is_negative
-
-
-# --- File nella sandbox locale --------------------------------------------
-def manage_sandbox_file(action, filename="", content=""):
-    """Tool LLM: list/create/modify/overwrite/read/delete su file confinati a SANDBOX_DIR
-    (ogni path e' risolto e verificato di stare sotto la sandbox); 'delete' chiede conferma vocale."""
-    try:
-        if action == "list":
-            files = os.listdir(config.SANDBOX_DIR)
-            return f"File presenti nella sandbox: {', '.join(files)}" if files else "La cartella sandbox è vuota."
-
-        target_path = os.path.abspath(os.path.join(config.SANDBOX_DIR, filename))
-        sandbox_abs = os.path.abspath(config.SANDBOX_DIR)
-        if not target_path.startswith(sandbox_abs + os.sep) and target_path != sandbox_abs:
-            return "VIOLAZIONE DI SICUREZZA: Accesso esterno alla sandbox negato."
-
-        if action == "create":
-            if os.path.exists(target_path):
-                return f"Il file {filename} esiste già. Usa 'modify'."
-            with open(target_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            return f"File {filename} creato."
-        elif action == "modify":
-            if not os.path.exists(target_path):
-                return f"Il file {filename} non esiste."
-            with open(target_path, "a", encoding="utf-8") as f:
-                f.write(content)
-            return f"Contenuto aggiunto in coda a {filename}."
-        elif action == "overwrite":
-            with open(target_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            return f"File {filename} sovrascritto."
-        elif action == "read":
-            if not os.path.exists(target_path):
-                return f"File {filename} inesistente."
-            with open(target_path, "r", encoding="utf-8") as f:
-                data = f.read()
-            if len(data) > config.MAX_TOOL_OUTPUT_CHARS:
-                return data[:config.MAX_TOOL_OUTPUT_CHARS] + "\n[TRONCATO]"
-            return data
-        elif action == "delete":
-            if not os.path.exists(target_path):
-                return f"File {filename} inesistente."
-            confirm = _ask_voice_confirmation(f"Ciacio, confermi l'eliminazione del file {filename}?")
-            if confirm is None:
-                return "Operazione annullata. Nessuna risposta."
-            if confirm:
-                os.remove(target_path)
-                return f"File {filename} eliminato permanentemente."
-            return "Operazione annullata."
-        return "Azione sconosciuta."
-    except Exception as e:
-        return f"Errore operazione file: {e}"
-
-
-# --- Terminale PowerShell in sandbox (whitelist) --------------------------
-def run_sandbox_terminal(command):
-    """Tool LLM: esegue UN comando PowerShell whitelisted nella sandbox (niente concatenazioni,
-    niente caratteri vietati, ogni argomento-percorso confinato); comandi distruttivi chiedono conferma vocale."""
-    if "\n" in command or "\r" in command:
-        return "ERRORE: comando multi-riga vietato."
-    for pattern in config.SANDBOX_FORBIDDEN_CHARS:
-        if pattern in command:
-            return f"ERRORE DI SICUREZZA: carattere/pattern '{pattern}' vietato."
-    try:
-        parts = shlex.split(command, posix=False)
-    except ValueError as e:
-        return f"ERRORE: comando non interpretabile ({e})."
-    if not parts:
-        return "ERRORE: comando vuoto."
-    base_cmd = parts[0].strip('"').lower()
-    if base_cmd not in config.SANDBOX_ALLOWED_COMMANDS:
-        return f"ERRORE DI SICUREZZA: comando '{base_cmd}' non è nella whitelist consentita."
-    # Confina ogni argomento-percorso nella sandbox: cwd copre solo i path
-    # relativi, un path assoluto (\Windows, \\server, C:foo) o ~ sfuggirebbe.
-    sandbox_abs = os.path.abspath(config.SANDBOX_DIR)
-    for tok in parts[1:]:
-        t = tok.strip('"')
-        if t.startswith("-") or t.startswith("/"):  # opzioni, non percorsi
-            continue
-        resolved = os.path.abspath(os.path.join(config.SANDBOX_DIR, t))
-        if resolved != sandbox_abs and not resolved.startswith(sandbox_abs + os.sep):
-            return f"ERRORE DI SICUREZZA: percorso '{tok}' fuori dalla sandbox."
-    if base_cmd in config.SANDBOX_DESTRUCTIVE_COMMANDS:
-        confirm = _ask_voice_confirmation(f"Ciacio, confermi il comando {base_cmd}?")
-        if confirm is None:
-            return "Operazione annullata. Nessuna risposta."
-        if not confirm:
-            return "Operazione annullata."
-    try:
-        tools_logger.info(f"[POWERSHELL] esecuzione: {command}")
-        from ..audio.tts import _PS_BASE
-        result = subprocess.run(
-            _PS_BASE + [command],
-            capture_output=True, text=True, timeout=30, cwd=config.SANDBOX_DIR)
-        stdout, stderr = result.stdout.strip(), result.stderr.strip()
-        tools_logger.info(f"[POWERSHELL] uscita={result.returncode} stdout={stdout[:1000]!r} stderr={stderr[:1000]!r}")
-        output = []
-        if stdout:
-            output.append(f"[STDOUT]\n{stdout}")
-        if stderr:
-            output.append(f"[STDERR]\n{stderr}")
-        full_output = f"Uscita {result.returncode}:\n" + "\n".join(output) if output else "Comando eseguito."
-        if len(full_output) > config.MAX_TOOL_OUTPUT_CHARS:
-            return full_output[:config.MAX_TOOL_OUTPUT_CHARS] + "\n[TRONCATO]"
-        return full_output
-    except Exception as e:
-        tools_logger.info(f"[POWERSHELL] ERRORE esecuzione '{command}': {e}")
-        return f"Errore terminale: {e}"
 
 
 # --- Promemoria: timer e fine processo ------------------------------------
@@ -614,8 +486,6 @@ AVAILABLE_TOOLS = {
     'wolfram_alpha': wolfram_alpha,
     'open_app': open_app,
     'open_url': open_url,
-    'manage_sandbox_file': manage_sandbox_file,
-    'run_sandbox_terminal': run_sandbox_terminal,
     'promemoria': promemoria,
     'pc': pc,
     'memoria': memoria,
@@ -719,43 +589,6 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
-            "name": "manage_sandbox_file",
-            "description": "Gestisce file nella sandbox locale (solo lì). 'delete' chiede conferma vocale: "
-                            "se il risultato indica attesa di conferma non è un fallimento.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["list", "create", "modify", "overwrite", "read", "delete"],
-                        "description": "modify aggiunge in coda; delete richiede conferma vocale.",
-                    },
-                    "filename": {"type": "string",
-                                 "description": "Nome file. Obbligatorio tranne per 'list'."},
-                    "content": {"type": "string",
-                                "description": "Contenuto. Obbligatorio per create/modify/overwrite."},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_sandbox_terminal",
-            "description": "Un solo comando PowerShell atomico nella sandbox, niente concatenazioni (&& ; & |). "
-                            "Ammessi: dir, type, echo, copy, move, del, mkdir, rmdir, findstr, more, cd, ren, "
-                            "cls, where. 'del' e 'rmdir' chiedono conferma vocale.",
-            "parameters": {
-                "type": "object",
-                "properties": {"command": {"type": "string"}},
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "promemoria",
             "description": "Avviso vocale dopo N minuti ('timer') o quando un processo termina ('processo').",
             "parameters": {
@@ -804,3 +637,9 @@ TOOLS_SCHEMA = [
         },
     },
 ]
+
+# File, python e conferma vivono in file_e_python.py: qui solo la registrazione.
+from .file_e_python import SCHEMA as _SCHEMA_FILE, STRUMENTI as _STRUMENTI_FILE  # noqa: E402
+
+AVAILABLE_TOOLS |= _STRUMENTI_FILE
+TOOLS_SCHEMA += _SCHEMA_FILE

@@ -73,13 +73,6 @@ _SPACES_RE = re.compile(r'\s+')
 _SENTENCE_BREAK_RE = re.compile(r'[.!?…](?=\s)|\n')
 _SOFT_BREAK_RE = re.compile(r'[,;:](?=\s)')
 
-# Match su confine di parola: evita che 'bug' peschi 'bugia' o 'programma'
-# una serata in TV, che con il vecchio match per sottostringa finivano su DeepSeek.
-_CODING_RE = re.compile(
-    r'\b(?:' + '|'.join(re.escape(w) for w in config.CODING_TRIGGERS_STEM) + r')\w*'
-    r'|\b(?:' + '|'.join(re.escape(w) for w in config.CODING_TRIGGERS_EXACT) + r')\b',
-    re.IGNORECASE)
-
 _MONTHS_IT = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno',
               'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre']
 _DATE_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b')
@@ -168,7 +161,3 @@ def clean_text_for_tts(text):
     text = _NUMBER_RE.sub(_number_to_words, text)
     return _SPACES_RE.sub(' ', text).strip()
 
-
-def is_coding_request(text):
-    """True se la richiesta e' coding/terminale pesante -> instrada su DeepSeek."""
-    return bool(_CODING_RE.search(text))

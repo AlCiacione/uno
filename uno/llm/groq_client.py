@@ -2,6 +2,7 @@
 import concurrent.futures
 import json
 import queue
+import random
 import threading
 import time
 from datetime import datetime
@@ -29,6 +30,16 @@ _GROQ_EXTRA = {"reasoning_effort": config.GROQ_REASONING_EFFORT, "reasoning_form
 # la temperatura viene ignorata.
 _DEEPSEEK_EXTRA = {"thinking": {"type": "disabled"}}
 _GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
+# Battute d'attesa per i tool lenti, nel tono di Uno: mascherano i secondi di attesa.
+_ATTESA = {
+    "search_web": ["Consulto la rete, Socio. Non andare lontano.", "Un attimo, interrogo il mondo esterno.",
+                   "Vado a vedere, la memoria da sola non basta.", "Controllo. Fidarsi è bene, verificare è meglio.",
+                   "Dammi un secondo, setaccio la rete."],
+    "leggi_pagina": ["Leggo la pagina, un attimo.", "Apro e leggo, Socio. Tu intanto respira.",
+                     "Me la scorro, dammi un secondo."],
+    "wolfram_alpha": ["Faccio due conti seri, un momento.", "Chiedo ai numeri, un attimo."],
+    "python": ["Scrivo due righe di codice e te lo dico.", "Lo faccio calcolare, un momento."],
+}
 
 
 def _select_provider(user_text):
@@ -346,6 +357,7 @@ def query_llm_stream(user_text, pulisci=clean_text_for_tts):
     state.testo_utente = user_text
     conv_logger.info(f"UTENTE: {user_text} (modello={model})")
 
+    detto = False  # e' gia' uscita almeno una frase in questo turno
     try:
         for _ in range(config.MAX_TOOL_HOPS):
             if state.stop_event.is_set():
@@ -353,10 +365,18 @@ def query_llm_stream(user_text, pulisci=clean_text_for_tts):
             tool_calls, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=True, pulisci=pulisci)
             if state.stop_event.is_set():
                 return
+            detto = detto or bool(full_reply.strip())
 
             if not tool_calls:
                 _finalize_reply(user_text, full_reply)
                 return
+            # Tool lento e ancora nessuna parola: una battuta d'attesa in carattere
+            # copre i secondi della ricerca (sul telefono non c'e' il bip del PC).
+            # Solo voce: non entra in history, il modello non la vede.
+            lenti = [tc["function"]["name"] for tc in tool_calls if tc["function"]["name"] in _ATTESA]
+            if lenti and not detto:
+                detto = True
+                yield pulisci(random.choice(_ATTESA[lenti[0]]))
             _run_tool_calls(tool_calls, full_reply)
             if state.stop_event.is_set():
                 return

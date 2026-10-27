@@ -76,6 +76,7 @@ python -m uno.tools.test_tools    # memoria, promemoria — offline
 python -m uno.tools.test_file_e_python  # file, python, conferme — serve uv
 python -m uno.llm.test_apprendimento  # memoria che impara da sola — offline
 python -m uno.audio.test_tts      # coda TTS, voce di riserva — richiede rete
+python -m uno.banco_prompt        # system prompt: risposte e tempi (API vere, aggiungi "deepseek")
 ```
 
 ## Sicurezza

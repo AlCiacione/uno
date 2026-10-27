@@ -188,13 +188,6 @@ class _EffettoVoce:
         return to_pcm16(_limita(z[k:] * _VOICE_GAIN))
 
 
-def _apply_voice_effect(audio, sample_rate=config.EDGE_SAMPLE_RATE):
-    """Effetto voce su una frase intera (PCM int16 -> PCM int16)."""
-    if len(audio) == 0:
-        return audio
-    return _EffettoVoce(sample_rate).processa(audio, fine=True)
-
-
 # --- Attesa sintesi + effetto (usato dal worker e dal server) ----------------
 def _decodifica(mp3):
     """mp3 (anche troncato: i frame incompleti in coda si scartano) -> PCM int16."""
@@ -334,16 +327,6 @@ def say(text, done=None, timeout=None):
     except queue.Full:
         fut.cancel()
         raise
-
-
-def speak_blocking(text):
-    """Accoda una frase e ATTENDE che sia pronunciata (usato dalle conferme vocali)."""
-    done = threading.Event()
-    try:
-        say(text, done, timeout=5.0)
-        done.wait(timeout=60.0)
-    except Exception as e:
-        logger.error(f"Errore riproduzione conferma vocale: {e}", exc_info=True)
 
 
 def drain_pending():

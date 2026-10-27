@@ -11,8 +11,7 @@ audio_queue = queue.Queue()           # chunk audio grezzi dal microfono
 tts_queue = queue.Queue(maxsize=3)    # frasi in attesa di riproduzione (formato: vedi tts.py)
 
 # --- Riavvio programmato ---
-restart_mutex = threading.Lock()
-restart_scheduled = False
+restart_lock = threading.Lock()       # preso da chi ha gia' programmato il riavvio
 
 # --- Stato UI e metriche del ciclo corrente ---
 muted = False                         # menu UI: silenzia voce e suoni

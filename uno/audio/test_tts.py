@@ -25,7 +25,7 @@ class _Done(threading.Event):
 
 def demo():
     """Esercita in sequenza drain_pending, fallback SAPI, ordine FIFO del
-    worker, speak_blocking e il flush di coda. Solleva AssertionError se
+    worker e il flush di coda. Solleva AssertionError se
     qualcosa non torna."""
     state.muted = True
     order = []
@@ -45,7 +45,7 @@ def demo():
     # non deve cambiare il suono), qualunque sia il taglio dei blocchi.
     rng = np.random.default_rng(0)
     voce = (rng.standard_normal(24000) * 3000).astype(np.int16)
-    intero = tts._apply_voice_effect(voce)
+    intero = tts._EffettoVoce().processa(voce, fine=True)
     fx, tagli = tts._EffettoVoce(), [0, 1, 700, 2880, 9000, 24000]
     pezzi = [fx.processa(voce[a:b]) for a, b in zip(tagli, tagli[1:])] + [fx.processa(voce[:0], fine=True)]
     a_blocchi = np.concatenate(pezzi)
@@ -121,7 +121,6 @@ def demo():
     assert order == [0, 1, 2], order
     assert "primo_audio" in state.timing and "attesa_sintesi_max" in state.timing, state.timing
 
-    tts.speak_blocking("Conferma.")
     flush = threading.Event()
     state.tts_queue.put((None, None, flush))
     assert flush.wait(5)

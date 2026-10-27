@@ -158,7 +158,6 @@ PYTHON_LIBRERIE_BASE = ["numpy", "matplotlib"]
 # Ascolta su tutte le interfacce: da fuori casa lo si raggiunge via Tailscale
 # (marypoppins.tail8e40cc.ts.net:8765). Ogni richiesta deve portare il token
 # (in .env e nell'app); senza token il server non parte: esporrebbe tool e terminale.
-SERVER_ATTIVO = True
 SERVER_HOST = "0.0.0.0"
 SERVER_PORT = 8765
 SERVER_TOKEN = os.getenv("UNO_SERVER_TOKEN")

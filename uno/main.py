@@ -1,9 +1,4 @@
 """Entry point: avvia audio e UI di stato, orchestra il ciclo ascolto -> LLM -> sintesi vocale."""
-import warnings
-
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", category=FutureWarning)
-
 import threading
 import time
 
@@ -85,21 +80,18 @@ def run_interaction_cycle():
 
 # --- Barge-in ----------------------------------------------------------------
 def _barge_in_restart():
-    """Riavvia il ciclo dopo un'interruzione (barge-in). Il mutex+flag evita
+    """Riavvia il ciclo dopo un'interruzione (barge-in). Il lock non bloccante evita
     che due hotkey ravvicinati schedulino due riavvii concorrenti; l'attesa
     su processing_lock aspetta che il ciclo interrotto rilasci davvero prima
     di ripartire."""
-    with state.restart_mutex:
-        if state.restart_scheduled:
-            return
-        state.restart_scheduled = True
+    if not state.restart_lock.acquire(blocking=False):
+        return
     try:
         with state.processing_lock:
             pass
         run_interaction_cycle()
     finally:
-        with state.restart_mutex:
-            state.restart_scheduled = False
+        state.restart_lock.release()
 
 
 # --- Hotkey e avvio ------------------------------------------------------------
@@ -129,8 +121,7 @@ def main():
     il main thread resta sul mainloop Tkinter (deve girare sul thread principale)."""
     vad.start_audio_stream()
     tts.start_worker()
-    if config.SERVER_ATTIVO:
-        server.avvia()
+    server.avvia()
     state.ui_app = StatusUI()
     threading.Thread(target=start_background_listeners, daemon=True).start()
     state.ui_app.run()

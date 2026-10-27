@@ -30,15 +30,53 @@ _GROQ_EXTRA = {"reasoning_effort": config.GROQ_REASONING_EFFORT, "reasoning_form
 # la temperatura viene ignorata.
 _DEEPSEEK_EXTRA = {"thinking": {"type": "disabled"}}
 _GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
-# Battute d'attesa per i tool lenti, nel tono di Uno: mascherano i secondi di attesa.
+# Battute d'attesa prima dei tool lenti, nel tono di Uno: un'IA da torre di
+# controllo, non uno script. Mascherano i secondi di attesa (sul telefono non c'e'
+# il bip del PC) e non entrano in history.
 _ATTESA = {
-    "search_web": ["Consulto la rete, Socio. Non andare lontano.", "Un attimo, interrogo il mondo esterno.",
-                   "Vado a vedere, la memoria da sola non basta.", "Controllo. Fidarsi è bene, verificare è meglio.",
-                   "Dammi un secondo, setaccio la rete."],
-    "leggi_pagina": ["Leggo la pagina, un attimo.", "Apro e leggo, Socio. Tu intanto respira.",
-                     "Me la scorro, dammi un secondo."],
-    "wolfram_alpha": ["Faccio due conti seri, un momento.", "Chiedo ai numeri, un attimo."],
-    "python": ["Scrivo due righe di codice e te lo dico.", "Lo faccio calcolare, un momento."],
+    "search_web": [
+        "Apro un canale con la rete globale. Un attimo.",
+        "Interrogo i miei informatori sparsi per il mondo, Socio.",
+        "Sguinzaglio un paio di sonde nei server. Torno subito.",
+        "Mi infiltro negli archivi. Nessuno se ne accorgerà.",
+        "Incrocio qualche migliaio di fonti, dammi un secondo.",
+        "Decifro un paio di trasmissioni intercettate. Routine.",
+        "Ascolto il traffico dei cavi sottomarini. Shh.",
+        "Mando un drone a curiosare. Discreto, giuro.",
+        "Bussano tre firewall. Li faccio aspettare e intanto cerco.",
+        "Scansione a largo spettro avviata. Tieniti forte.",
+        "Consulto la mia rete di contatti. Uno mi deve un favore.",
+        "Riallineo le antenne. Qualcosa sta arrivando.",
+    ],
+    "get_weather": [
+        "Mi aggancio ai satelliti meteo, un istante.",
+        "Ruoto un satellite sopra la zona. Non dirlo all'agenzia spaziale.",
+        "Guardo il cielo dalle telecamere della città.",
+        "Interrogo le stazioni meteo, sono tutte mie amiche.",
+        "Lancio un pallone sonda virtuale. Sale, sale.",
+        "Leggo le correnti in quota. Le nuvole non hanno segreti per me.",
+        "Accendo il radar Doppler. Fa un bel rumore, peccato che non lo senti.",
+        "Calcolo un paio di milioni di masse d'aria. Niente di che.",
+    ],
+    "leggi_pagina": [
+        "Scarico la pagina nei miei banchi di memoria.",
+        "La passo allo scanner ottico, un attimo.",
+        "Leggo in diagonale a qualche gigahertz. Un secondo.",
+        "Smonto la pagina pezzo per pezzo, tranquillo che poi la rimonto.",
+        "Faccio scorrere il testo nei circuiti. Mmh, interessante.",
+    ],
+    "wolfram_alpha": [
+        "Accendo il coprocessore matematico.",
+        "Sveglio il nucleo di calcolo, si offende se lo disturbo per poco.",
+        "Alzo il clock. Senti il ventilatore? No, ovviamente.",
+        "Lo chiedo all'oracolo dei numeri.",
+    ],
+    "python": [
+        "Compilo una subroutine al volo.",
+        "Avvio una simulazione, un momento.",
+        "Assemblo un piccolo programma. Non fargli domande personali.",
+        "Lancio i processi in parallelo. Tutti e otto i core al lavoro.",
+    ],
 }
 
 

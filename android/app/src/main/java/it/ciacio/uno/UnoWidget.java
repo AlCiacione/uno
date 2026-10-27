@@ -8,7 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.widget.RemoteViews;
 
-/** Widget 1x1: un pallino che cambia colore con lo stato; il tocco apre TapActivity. */
+/** Widget 1x1: un pallino che cambia colore con lo stato; il tocco avvia UnoService. */
 public class UnoWidget extends AppWidgetProvider {
 
     @Override
@@ -32,9 +32,9 @@ public class UnoWidget extends AppWidgetProvider {
             default: orb = R.drawable.orb_pronto;
         }
         v.setImageViewResource(R.id.orb, orb);
-        Intent tocco = new Intent(ctx, TapActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        v.setOnClickPendingIntent(R.id.orb, PendingIntent.getActivity(
+        // Il tocco avvia direttamente il servizio: nessuna activity, nessuno schermo nero.
+        Intent tocco = new Intent(ctx, UnoService.class).setAction(UnoService.TOCCO);
+        v.setOnClickPendingIntent(R.id.orb, PendingIntent.getForegroundService(
                 ctx, 0, tocco, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         return v;
     }

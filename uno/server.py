@@ -16,10 +16,16 @@ POST /chiedi: corpo = audio registrato (webm/ogg/mp4/m4a/wav) oppure testo
 """
 import base64
 import hmac
+import io
 import json
+import os
 import queue
 import threading
+import time
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
 
 from . import config
 from .audio import tts
@@ -73,7 +79,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not 0 < n <= config.SERVER_MAX_BYTES:
             self.send_error(413)
             return
+        t0 = time.perf_counter()
         body = self.rfile.read(n)
+        self._tempi = {"ricevuto": time.perf_counter() - t0}
         mime = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if not state.processing_lock.acquire(blocking=False):
             self.send_error(409, "Uno sta gia' rispondendo")
@@ -92,6 +100,12 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             state.set_status(config.UI_COLOR_IDLE)
             state.processing_lock.release()
+            # Tempi misurati dalla fine della ricezione dell'audio (la registrazione
+            # sul telefono e il silenzio finale non sono visibili da qui).
+            t = self._tempi
+            ric = t.pop("ricevuto")
+            logger.info(f"LATENZA WEB ricezione={ric:.2f}s ({n / 1024:.0f} KB da {self.client_address[0]}) "
+                        + " ".join(f"{k}={v:.2f}s" for k, v in t.items()) + _livello(body, mime))
 
     def _riga(self, obj):
         """Scrive un evento NDJSON e lo spinge subito al client."""
@@ -101,12 +115,17 @@ class _Handler(BaseHTTPRequestHandler):
     def _rispondi(self, body, mime):
         """Trascrive (se audio), poi LLM e sintesi in pipeline: mentre una frase
         viaggia verso il telefono, le successive si stanno gia' sintetizzando."""
+        self._t_inizio = time.perf_counter()
         if mime.startswith("text/"):
             testo = body.decode("utf-8", "replace").strip()
         else:
             state.set_status(config.UI_COLOR_THINK)
             ext = _ESTENSIONI.get(mime, "webm")
+            # Ultimo audio ricevuto, sovrascritto ogni volta: per controllarne volume e qualita'.
+            with open(os.path.join(config.DATA_DIR, f"ultimo_audio_web.{ext}"), "wb") as f:
+                f.write(body)
             testo = transcribe_file((f"audio.{ext}", body, mime or "audio/webm"))
+        self._tempi["stt"] = time.perf_counter() - self._t_inizio
         if not testo:
             self._riga({"errore": "Non ho capito."})
             return
@@ -131,6 +150,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for pcm in tts.blocchi_sintesi(frase, fut):
                     riga["audio"] = base64.b64encode(pcm.tobytes()).decode()
                     self._riga(riga)
+                    self._tempi.setdefault("primo_audio", time.perf_counter() - self._t_inizio)
                     riga = {}
             self._riga({"fine": True})
         except BaseException:
@@ -140,6 +160,19 @@ class _Handler(BaseHTTPRequestHandler):
             while (voce := frasi.get()) is not None:
                 voce[1].cancel()
             raise
+
+
+def _livello(body, mime):
+    """' picco=.. rms=..' in dBFS se l'audio e' un WAV PCM 16 bit, altrimenti ''."""
+    if mime != "audio/wav":
+        return ""
+    try:
+        with wave.open(io.BytesIO(body)) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        db = lambda v: 20 * np.log10(max(v, 1e-6))  # noqa: E731
+        return f" picco={db(np.abs(x).max()):.0f}dBFS rms={db(np.sqrt(np.mean(x * x))):.0f}dBFS"
+    except Exception:
+        return ""
 
 
 def avvia():

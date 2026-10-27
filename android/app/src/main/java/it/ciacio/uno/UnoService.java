@@ -70,14 +70,30 @@ public class UnoService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        // Obbligatorio entro pochi secondi da ogni startForegroundService, anche
-        // quando il tocco serve solo a interrompere.
-        startForeground(1, notifica("Uno"),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        // Avviato direttamente dal tocco sul widget: Android consente a un servizio
+        // in primo piano col microfono di partire dallo sfondo se nasce da
+        // un'interazione con un widget. startForeground e' obbligatorio entro
+        // pochi secondi da ogni startForegroundService, anche quando il tocco
+        // serve solo a interrompere.
+        boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        try {
+            startForeground(1, notifica("Uno"), mic
+                    ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } catch (SecurityException e) {
+            mic = false;  // il sistema non ha concesso il microfono da qui
+        }
+        if (!mic && (lavoro == null || !lavoro.isAlive())) {
+            avvisa("Apri l'app UNO e concedi il microfono.");
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (stato == Stato.ASCOLTO) {
             inviaOra = true;
         } else if (lavoro != null && lavoro.isAlive()) {
             interrompi();
+            new Thread(() -> bip(ToneGenerator.TONE_PROP_ACK)).start();  // conferma udibile dell'interruzione
         } else {
             annullato = inviaOra = false;
             lavoro = new Thread(this::ciclo, "uno");

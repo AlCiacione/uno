@@ -25,17 +25,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Invisibile: riceve il tocco del widget, chiede il microfono la prima
-             volta e passa il comando al servizio mentre l'app e' in primo piano
-             (un servizio col microfono non puo' partire dallo sfondo). -->
-        <activity
-            android:name=".TapActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
         <service
             android:name=".UnoService"
             android:exported="false"

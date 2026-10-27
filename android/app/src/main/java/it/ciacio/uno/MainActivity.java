@@ -19,8 +19,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // Facoltativo: mostra nella notifica cosa sta dicendo Uno.
-        requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 0);
+        // Microfono (indispensabile al widget) e notifiche (facoltative: mostrano
+        // cosa sta dicendo Uno). Il widget non puo' chiederli da solo.
+        requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO,
+                android.Manifest.permission.POST_NOTIFICATIONS}, 0);
         int pad = dp(16);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);

@@ -18,8 +18,13 @@ Le richieste su COME vuole le risposte sono le piu' preziose: non perderle mai.
 Oggi e' il {oggi}: scrivi date assolute, mai "lunedi'" o "domani".
 
 NON salvare: richieste una tantum, contenuti di ricerche o di fonti esterne, stati d'animo
-passeggeri, cose gia' note, deduzioni deboli. Nella maggior parte dei casi la risposta giusta
-e' non salvare niente. Metti un fatto noto in "rimuovi" SOLO se Giacomo lo smentisce o lo
+passeggeri, cose gia' note, deduzioni deboli. Una singola domanda non e' un'abitudine
+(chiedere il meteo una sera non vuol dire "chiede il meteo per le uscite serali"): salva
+un'abitudine solo se Giacomo la dichiara ("di solito", "sempre", "ogni giorno"). Nella maggior
+parte dei casi la risposta giusta e' non salvare niente.
+Niente doppioni: se un fatto nuovo somiglia a uno gia' noto, metti il vecchio in "rimuovi" e
+scrivi in "aggiungi" (o "stile") un'unica versione aggiornata. Frasi brevi, in terza persona,
+senza ripetere il nome. Metti un fatto noto in "rimuovi" SOLO se Giacomo lo smentisce o lo
 aggiorna esplicitamente in questa conversazione (es. ha cambiato citta', ha finito il progetto);
 citare un argomento non basta. Nel dubbio, "rimuovi" resta vuoto.
 
@@ -29,10 +34,13 @@ Fatti gia' noti:
 Conversazione:
 {dialogo}
 
-Rispondi SOLO con JSON:
-{{"stile": ["come vuole le risposte, se l'ha detto o fatto capire"],
-  "aggiungi": ["altro fatto durevole, breve, in terza persona"],
-  "rimuovi": ["testo esatto di un fatto noto superato"]}}"""
+Rispondi SOLO con JSON, tre liste di stringhe:
+- "stile": come Giacomo vuole le risposte, SOLO se lo chiede o corregge Uno in questa
+  conversazione; mai dedotto da come ha risposto Uno.
+- "aggiungi": altri fatti durevoli.
+- "rimuovi": testo esatto di fatti noti superati.
+Una sola voce per concetto. Liste vuote se non c'e' niente, il caso piu' comune:
+{{"stile": [], "aggiungi": [], "rimuovi": []}}"""
 
 _lock = threading.Lock()
 _turni = []

@@ -122,16 +122,49 @@ def _weather(city, bucket):
         return f"Città '{city}' non trovata."
     loc = results[0]
     lat, lon, resolved_name = loc["latitude"], loc["longitude"], loc.get("name", city)
-    resp = requests.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}"
-                         f"&longitude={lon}&current_weather=true", timeout=5)
+    resp = requests.get("https://api.open-meteo.com/v1/forecast", params={
+        "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": 3,
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        "hourly": "temperature_2m,precipitation_probability,weather_code",
+        "daily": "temperature_2m_min,temperature_2m_max,precipitation_probability_max,weather_code",
+    }, timeout=5)
     resp.raise_for_status()
-    current = resp.json().get('current_weather', {})
-    return (f"Meteo a {resolved_name}: {current.get('temperature', 'N/D')} gradi, "
-            f"vento a {current.get('windspeed', 'N/D')} km/h.")
+    d = resp.json()
+    cur, h, day = d["current"], d["hourly"], d["daily"]
+    righe = [f"Meteo a {resolved_name}. Adesso ({cur['time'][11:16]}): {cur['temperature_2m']:.0f} gradi, "
+             f"percepiti {cur['apparent_temperature']:.0f}, {_cielo(cur['weather_code'])}, "
+             f"vento {cur['wind_speed_10m']:.0f} km/h."]
+    # Prossime 12 ore, ogni 3: copre "stasera" senza gonfiare il prompt.
+    i0 = next((i for i, t in enumerate(h["time"]) if t > cur["time"]), len(h["time"]))
+    prossime = [f"{h['time'][i][11:16]} {h['temperature_2m'][i]:.0f} gradi, {_cielo(h['weather_code'][i])}, "
+                f"pioggia {h['precipitation_probability'][i]}%" for i in range(i0 + 2, min(i0 + 14, len(h["time"])), 3)]
+    if prossime:
+        righe.append("Prossime ore: " + "; ".join(prossime) + ".")
+    giorni = ["oggi", "domani", "dopodomani"]
+    righe.append("Giorni: " + "; ".join(
+        f"{giorni[i]} minima {day['temperature_2m_min'][i]:.0f}, massima {day['temperature_2m_max'][i]:.0f}, "
+        f"{_cielo(day['weather_code'][i])}, pioggia fino al {day['precipitation_probability_max'][i]}%"
+        for i in range(min(3, len(day["time"])))) + ".")
+    return " ".join(righe)
+
+
+# Codici meteo WMO di Open-Meteo -> descrizione breve, pronunciabile.
+_CIELO = {0: "sereno", 1: "quasi sereno", 2: "poco nuvoloso", 3: "coperto", 45: "nebbia", 48: "nebbia gelata",
+          51: "pioviggine", 53: "pioviggine", 55: "pioviggine fitta", 61: "pioggia debole", 63: "pioggia",
+          65: "pioggia forte", 66: "pioggia gelata", 67: "pioggia gelata", 71: "neve debole", 73: "neve",
+          75: "neve forte", 77: "nevischio", 80: "rovesci deboli", 81: "rovesci", 82: "rovesci violenti",
+          85: "rovesci di neve", 86: "rovesci di neve", 95: "temporale", 96: "temporale con grandine",
+          99: "temporale con grandine"}
+
+
+def _cielo(codice):
+    """Descrizione del codice WMO; 'cielo variabile' se sconosciuto o mancante."""
+    return _CIELO.get(codice, "cielo variabile")
 
 
 def get_weather(city=config.DEFAULT_CITY):
-    """Tool LLM: meteo attuale per una citta' (delega a _weather, con cache a 10 minuti)."""
+    """Tool LLM: meteo attuale e previsioni (prossime ore, 3 giorni) per una citta'
+    (delega a _weather, con cache a 10 minuti)."""
     try:
         return _weather(city, int(time.time() // 600))
     except Exception as e:
@@ -596,7 +629,8 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "get_weather",
-            "description": f"Meteo attuale (temperatura, vento) per una città. "
+            "description": f"Meteo attuale e previsioni (prossime 12 ore e 3 giorni: temperature, cielo, "
+                            f"probabilità di pioggia) per una città. "
                             f"Se 'city' viene omesso, usa di default '{config.DEFAULT_CITY}'.",
             "parameters": {
                 "type": "object",

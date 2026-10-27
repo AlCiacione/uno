@@ -53,6 +53,9 @@ def _numbers():
     assert tts(r'g_{\mu\nu}') == 'g mu nu'
     assert tts(r'\nabla_\alpha V^\beta') == 'nabla alfa V alla beta'
     assert 'alla su' not in tts(r'\(R^{\mu}{}_{\nu}\) su \(\mu\)')  # niente esponente orfano
+    # Artefatti di gpt-oss: note tra quadre sparite, frasi attaccate separate.
+    assert tts('Indica la partenza.Dove ti trovi?[awaiting user]') == 'Indica la partenza. Dove ti trovi?'
+    assert tts('Costa 3.50 euro.') == 'Costa tre virgola cinquanta euro.'  # i decimali non si toccano
 
 
 def _chunker():

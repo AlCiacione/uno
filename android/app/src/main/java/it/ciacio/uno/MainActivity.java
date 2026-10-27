@@ -2,12 +2,15 @@ package it.ciacio.uno;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 
 import java.net.HttpURLConnection;
@@ -40,6 +43,23 @@ public class MainActivity extends Activity {
         EditText token = campo(Impostazioni.token(this),
                 InputType.TYPE_TEXT_VARIATION_PASSWORD);
         col.addView(token);
+
+        // Sorgente del microfono: la qualita' cambia molto da telefono a telefono.
+        col.addView(testo("Microfono", 13));
+        int[] sorgenti = {MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION};
+        String[] nomi = {"Microfono (consigliato)", "Riconoscimento vocale", "Chiamata (riduce il rumore)"};
+        RadioGroup scelta = new RadioGroup(this);
+        for (int i = 0; i < sorgenti.length; i++) {
+            RadioButton r = new RadioButton(this);
+            r.setId(sorgenti[i] + 1000);  // id univoco e non zero
+            r.setText(nomi[i]);
+            r.setTextColor(Color.parseColor("#E6EDF3"));
+            scelta.addView(r);
+        }
+        scelta.check(Impostazioni.sorgente(this) + 1000);
+        scelta.setOnCheckedChangeListener((g, id) -> Impostazioni.salvaSorgente(this, id - 1000));
+        col.addView(scelta);
 
         TextView esito = testo("", 15);
         Button prova = new Button(this);

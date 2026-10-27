@@ -1,6 +1,7 @@
 """Trascrizione vocale via Whisper su Groq: converte l'audio in WAV e
 restituisce il testo riconosciuto, o None in caso di errore."""
 import io
+import re
 import wave
 
 from .. import config
@@ -22,6 +23,19 @@ def _to_wav_bytes(audio_array, sample_rate=config.SAMPLE_RATE):
     return buf
 
 
+# Frasi che Whisper inventa su audio quasi muto o solo rumore (eredita' dei
+# sottotitoli di YouTube su cui e' addestrato). Visto il 27/10/2026 dal
+# telefono: "Grazie." e "Grazie a tutti." senza che si dicesse nulla.
+_FANTASMI = {"grazie", "grazie a tutti", "grazie mille", "grazie per la visione", "grazie per l'attenzione",
+             "grazie per aver guardato", "sottotitoli creati dalla comunità amaraorg",
+             "sottotitoli e revisione a cura di qtss", "sottotitoli a cura di qtss", "e poi", "ok"}
+
+
+def _fantasma(testo):
+    """True se la trascrizione e' per intero una frase fantasma nota."""
+    return re.sub(r"[^\w' ]", "", testo.lower()).strip() in _FANTASMI
+
+
 def transcribe_audio(audio_array):
     """Invia l'audio a Whisper (Groq) e ritorna il testo, None se vuoto o in errore."""
     if len(audio_array) == 0:
@@ -38,7 +52,11 @@ def transcribe_file(file):
             file=file,
             language="it",
         )
-        return (result.text or "").strip() or None
+        testo = (result.text or "").strip()
+        if _fantasma(testo):
+            logger.info(f"Trascrizione scartata, frase fantasma di Whisper: {testo!r}")
+            return None
+        return testo or None
     except Exception as e:
         logger.error(f"Errore trascrizione Whisper (Groq): {e}", exc_info=True)
         return None

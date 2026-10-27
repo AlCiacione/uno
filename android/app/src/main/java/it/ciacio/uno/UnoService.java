@@ -54,7 +54,7 @@ public class UnoService extends Service {
 
     private static final int SR_MIC = 16000, SR_VOCE = 24000, BLOCCO = 512;  // 512 campioni = 32 ms
     private static final int SILENZIO_MS = 600, MAX_ATTESA_MS = 8000, MAX_PARLATO_MS = 30000;
-    private static final double SOGLIA_MIN = 0.008;  // RMS minimo del parlato (VOICE_RECOGNITION, senza AGC)
+    private static final double SOGLIA_MIN = 0.008;  // RMS minimo del parlato (sorgente senza AGC: il caso piu' basso)
     private static final String CANALE = "uno";
 
     private volatile boolean annullato, inviaOra;
@@ -137,7 +137,7 @@ public class UnoService extends Service {
             throw new SecurityException("RECORD_AUDIO revocato");
         }
         int min = AudioRecord.getMinBufferSize(SR_MIC, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SR_MIC,
+        AudioRecord mic = new AudioRecord(Impostazioni.sorgente(this), SR_MIC,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, BLOCCO * 16));
         ByteArrayOutputStream pcm = new ByteArrayOutputStream();
         ByteBuffer bytes = ByteBuffer.allocate(BLOCCO * 2).order(ByteOrder.LITTLE_ENDIAN);

@@ -48,6 +48,11 @@ _GREEK_IT = [
 ]
 
 _TAG_RE = re.compile(r'<[^>]+>')
+# Note tra quadre fatte di sole parole, che gpt-oss a volte lascia in coda ('[awaiting user]'):
+# via del tutto, non lette. Le quadre con formule (\[ x^2 \]) non corrispondono.
+_BRACKET_NOTE_RE = re.compile(r'\[[A-Za-z_ ]{1,40}\]')
+# Frase attaccata alla successiva ('partenza.Dove'): manca lo spazio, la voce non fa pausa.
+_GLUED_SENTENCE_RE = re.compile(r'(?<=[a-zà-ù])([.!?])(?=[A-ZÀ-Ý])')
 _FRAC_RE = re.compile(r'\\(?:frac|dfrac)\s*\{([^{}]+)\}\s*\{([^{}]+)\}')
 _POW_BRACE_RE = re.compile(r'\^\{([^{}]+)\}')
 _SUB_BRACE_RE = re.compile(r'_\{([^{}]+)\}')
@@ -131,6 +136,8 @@ def clean_text_for_tts(text):
     """Rimuove markdown/tag/LaTeX, espande unita' e numeri, compatta spazi."""
     text = text.translate(_HYPHENS)
     text = _TAG_RE.sub('', text)
+    text = _BRACKET_NOTE_RE.sub('', text)
+    text = _GLUED_SENTENCE_RE.sub(lambda m: m.group(1) + ' ', text)
     for pattern, replacement in _MATH_SYMBOLS_IT:
         text = pattern.sub(replacement, text)
     for pattern, replacement in _GREEK_IT:

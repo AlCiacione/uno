@@ -215,7 +215,6 @@ public class UnoService extends Service {
                     if (voce == null) {
                         voce = nuovaVoce();
                         voce.play();
-                        frame += silenzioIniziale(voce);
                         imposta(Stato.PARLA, null);
                     }
                     if (m.has("testo")) nota(m.getString("testo"));  // le righe di seguito portano solo audio
@@ -259,14 +258,6 @@ public class UnoService extends Service {
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
-    }
-
-    /** 300 ms di silenzio in testa: l'uscita audio (cuffie Bluetooth soprattutto) si
-     *  sveglia mangiando l'inizio di cio' che suona. Nel widget lo copriva il bip. */
-    static int silenzioIniziale(AudioTrack t) {
-        byte[] zeri = new byte[SR_VOCE * 3 / 10 * 2];
-        t.write(zeri, 0, zeri.length);
-        return zeri.length / 2;
     }
 
     static AudioTrack nuovaVoce() {

@@ -18,8 +18,8 @@ android {
         applicationId = "it.ciacio.uno"
         minSdk = 30
         targetSdk = 36
-        versionCode = 7  // 6 era la 1.4.1, ritirata: senza salire Android rifiuta il downgrade
-        versionName = "1.4"
+        versionCode = 8
+        versionName = "1.5"
         buildConfigField("String", "UNO_URL", "\"${uno.getProperty("uno.url", "http://192.168.1.2:8765")}\"")
         buildConfigField("String", "UNO_TOKEN", "\"${uno.getProperty("uno.token", "")}\"")
     }

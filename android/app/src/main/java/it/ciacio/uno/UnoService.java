@@ -53,7 +53,7 @@ public class UnoService extends Service {
     static volatile Stato stato = Stato.PRONTO;
 
     private static final int SR_MIC = 16000, SR_VOCE = 24000, BLOCCO = 512;  // 512 campioni = 32 ms
-    private static final int SILENZIO_MS = 600, MAX_ATTESA_MS = 8000, MAX_PARLATO_MS = 30000;
+    private static final int SILENZIO_MS = 450, MAX_ATTESA_MS = 8000, MAX_PARLATO_MS = 30000;
     private static final double SOGLIA_MIN = 0.008;  // RMS minimo del parlato (sorgente senza AGC: il caso piu' basso)
     private static final String CANALE = "uno";
 
@@ -131,7 +131,7 @@ public class UnoService extends Service {
         }
     }
 
-    /** PCM dal microfono finche' non segue ~1 s di silenzio al parlato; WAV, o null se non si e' detto nulla. */
+    /** PCM dal microfono finche' non segue SILENZIO_MS di silenzio dopo il parlato; WAV, o null se non si e' detto nulla. */
     private byte[] registra() throws IOException {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw new SecurityException("RECORD_AUDIO revocato");

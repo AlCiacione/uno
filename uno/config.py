@@ -48,6 +48,10 @@ DEEPSEEK_MODEL = "deepseek-flash"
 # italiana) o "groq" (gratuito, ~0,8 s, gpt-oss inventa di piu'). Banco del
 # 27/10/2026. Se DeepSeek non risponde o il credito finisce, si ripiega su Groq.
 LLM_PROVIDER = "deepseek"
+# Ogni richiesta a DeepSeek parte doppia e vince la prima che scrive (l'altra si
+# chiude subito): primo token mediana 0,72 -> 0,61 s, massimo 1,38 -> 0,81 s su 16
+# prove del 27/10/2026. Costo quasi nullo: il prompt e' quasi tutto in cache.
+DEEPSEEK_DOPPIA = True
 
 LLM_TEMPERATURE = 0.3                 # a 0,7 inventava orari di treni e chimica; a 0,3 no, e il tono regge (banco 27/10/2026)
 LLM_TOP_P = 0.85
@@ -69,7 +73,7 @@ MAX_TOOL_HOPS = 4                     # massimo di round trip tool-calling in un
 # Un confine vale solo se la punteggiatura e' seguita da spazio (3,14 e 2.300 non
 # si spezzano). Soglie da regolare a orecchio.
 TTS_MIN_SENTENCE_CHARS = 15
-TTS_FIRST_SOFT_BREAK_CHARS = 80
+TTS_FIRST_SOFT_BREAK_CHARS = 50          # 80 -> 50 il 27/10/2026: prima frase ~0,1 s prima, taglio quasi sempre sui due punti
 TTS_MIN_CHUNK_CHARS = 60
 
 # --- Audio: VAD (locale) + Whisper (STT via Groq) ---
@@ -107,10 +111,10 @@ DSP_EQ = [(100, 0), (160, -2), (400, 0), (800, 3), (1300, 3), (2200, 0),
 EARCON_VOLUME = 0.25                  # suoni di interfaccia (0-1), rispetto alla voce
 
 # --- Tool ---
-DEFAULT_CITY = "Venezia"              # citta' usata quando il tool meteo non ne riceve una
 MAX_TOOL_OUTPUT_CHARS = 3000          # troncamento dell'output di un tool prima di rientrare nel prompt
 LEGGI_PAGINA_MAX_CHARS = 12000        # una pagina intera: ~3.000 token, spiccioli anche su DeepSeek
 SLOW_TOOLS = {"search_web", "leggi_pagina", "wolfram_alpha", "python", "pc"}  # segnalati come "in corso" in UI
+TOOL_PARALLELI = {"search_web", "leggi_pagina", "get_weather", "wolfram_alpha", "calculate"}  # sola lettura: si possono eseguire insieme
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 

@@ -15,7 +15,6 @@ import tempfile
 import threading
 import time
 import webbrowser
-from datetime import datetime
 
 import requests
 
@@ -101,14 +100,7 @@ def wolfram_alpha(query):
     except requests.RequestException as e:
         return f"Errore Wolfram Alpha: {e}"
 
-# --- Data/ora, meteo, ricerca web --------------------------------------
-def get_datetime():
-    """Tool LLM: data e ora correnti reali, in italiano."""
-    now = datetime.now()
-    giorni = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
-    return f"Oggi è {giorni[now.weekday()]} {now.strftime('%d/%m/%Y')}, sono le {now.strftime('%H:%M')}."
-
-
+# --- Meteo, ricerca web --------------------------------------------------
 @functools.lru_cache(maxsize=32)
 def _weather(city, bucket):
     # bucket = fascia di 10 minuti: fa scadere la cache. Gli errori sollevano,
@@ -161,7 +153,7 @@ def _cielo(codice):
     return _CIELO.get(codice, "cielo variabile")
 
 
-def get_weather(city=config.DEFAULT_CITY):
+def get_weather(city):
     """Tool LLM: meteo attuale e previsioni (prossime ore, 3 giorni) per una citta'
     (delega a _weather, con cache a 10 minuti)."""
     try:
@@ -171,19 +163,20 @@ def get_weather(city=config.DEFAULT_CITY):
 
 
 def search_web(query):
-    """Tool LLM: ricerca web via Tavily; la risposta e' incorniciata come dati non fidati."""
+    """Tool LLM: ricerca web via Tavily; i risultati sono incorniciati come dati non fidati.
+    Niente 'include_answer': la sintesi di Tavily costava ~1 s (mediana 2,84 -> 1,89 s,
+    misurato il 27/10/2026) e la fa gia' il modello sui risultati."""
     if not config.TAVILY_API_KEY:
         return "Errore: Chiave API Tavily non configurata (TAVILY_API_KEY)."
     try:
         resp = requests.post("https://api.tavily.com/search",
                               json={"api_key": config.TAVILY_API_KEY, "query": query,
-                                    "search_depth": "basic", "include_answer": True}, timeout=10)
+                                    "search_depth": "basic", "max_results": 4}, timeout=10)
         resp.raise_for_status()
-        data = resp.json()
-        results = data.get('results') or []
-        sources = ', '.join(r.get('url', '') for r in results[:2]) or 'Nessuna fonte.'
-        return _frame_untrusted("CONTENUTO WEB NON FIDATO",
-                                 data.get('answer') or 'Nessuna risposta.') + f" Fonti: {sources}"
+        results = resp.json().get('results') or []
+        testo = "\n\n".join(f"{r.get('title', '')} ({r.get('url', '')}): {(r.get('content') or '')[:650]}"
+                            for r in results) or "Nessun risultato."
+        return _frame_untrusted("CONTENUTO WEB NON FIDATO", testo)
     except Exception as e:
         return f"Errore ricerca web: {e}"
 
@@ -510,7 +503,6 @@ AVAILABLE_TOOLS = {
     'get_weather': get_weather,
     'search_web': search_web,
     'leggi_pagina': leggi_pagina,
-    'get_datetime': get_datetime,
     'calculate': calculate,
     'wolfram_alpha': wolfram_alpha,
     'open_app': open_app,
@@ -528,15 +520,16 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "get_weather",
-            "description": f"Meteo attuale e previsioni (prossime 12 ore e 3 giorni: temperature, cielo, "
-                            f"probabilità di pioggia) per una città. "
-                            f"Se 'city' viene omesso, usa di default '{config.DEFAULT_CITY}'.",
+            "description": "Meteo attuale e previsioni (prossime 12 ore e 3 giorni: temperature, cielo, "
+                            "probabilità di pioggia) per una città.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "city": {"type": "string",
-                             "description": f"Nome della città. Facoltativo, default '{config.DEFAULT_CITY}'."},
+                             "description": "Città detta da Giacomo o già nominata nella conversazione; "
+                                            "se non c'è, chiedila invece di indovinare."},
                 },
+                "required": ["city"],
             },
         },
     },
@@ -545,7 +538,8 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "search_web",
             "description": "Ricerca web per notizie e fact-checking (NON per meteo/data). "
-                            "Usa una query breve e mirata, poche parole chiave.",
+                            "Usa una query breve e mirata, poche parole chiave. Se servono piu' ricerche, "
+                            "chiedile tutte insieme nello stesso turno: vengono eseguite in parallelo.",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "Query di ricerca, breve e mirata."}},
@@ -568,14 +562,6 @@ TOOLS_SCHEMA = [
                 },
                 "required": ["url"],
             },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_datetime",
-            "description": "Data e ora correnti reali.",
-            "parameters": {"type": "object", "properties": {}},
         },
     },
     {

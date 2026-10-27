@@ -1,8 +1,10 @@
 """Client LLM: routing tra provider (Groq/DeepSeek), streaming a frasi TTS-ready e loop tool-call."""
+import concurrent.futures
 import json
 import queue
 import threading
 import time
+from datetime import datetime
 
 from openai import APIError, APITimeoutError
 
@@ -26,6 +28,7 @@ _GROQ_EXTRA = {"reasoning_effort": config.GROQ_REASONING_EFFORT, "reasoning_form
 # tool vogliono indietro il reasoning_content dei turni prima (che non teniamo) e
 # la temperatura viene ignorata.
 _DEEPSEEK_EXTRA = {"thinking": {"type": "disabled"}}
+_GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 
 
 def _select_provider(user_text):
@@ -98,15 +101,17 @@ def _utile(chunk):
     return bool(d.content or d.tool_calls)
 
 
-def _stream_con_riserva(crea, crea_riserva):
+def _stream_con_riserva(crea, crea_riserva, dopo=None):
     """Stream LLM con richiesta di riserva. Groq a volte tiene in coda
     gpt-oss-120b per 2-4 s prima del primo token (mediana ~0,45 s, misurato il
-    26/10/2026): se dopo LLM_RISERVA_DOPO non e' arrivato nulla di utile parte
-    la stessa richiesta sul modello di riserva, e vince chi scrive per primo.
+    26/10/2026): se dopo 'dopo' secondi (default LLM_RISERVA_DOPO) non e'
+    arrivato nulla di utile parte la stessa richiesta sul modello di riserva, e
+    vince chi scrive per primo. Con dopo=0 partono insieme.
     L'altra viene chiusa. Un errore prima della scelta risale solo se non c'e'
     un'altra richiesta ancora in corsa."""
     q = queue.Queue()
     aperti, scelto = {}, []
+    dopo = config.LLM_RISERVA_DOPO if dopo is None else dopo
 
     def corri(nome, f):
         """Thread: inoltra i chunk di una richiesta finche' non perde la gara."""
@@ -127,11 +132,12 @@ def _stream_con_riserva(crea, crea_riserva):
     while True:
         attesa = None
         if not scelto and in_corsa == 1 and "riserva" not in aperti and crea_riserva:
-            attesa = max(0.0, config.LLM_RISERVA_DOPO - (time.perf_counter() - t0))
+            attesa = max(0.0, dopo - (time.perf_counter() - t0))
         try:
             nome, x = q.get(timeout=attesa)
         except queue.Empty:
-            logger.info(f"LLM: nessun token dopo {config.LLM_RISERVA_DOPO}s, parte la riserva")
+            if dopo:
+                logger.info(f"LLM: nessun token dopo {dopo}s, parte la riserva")
             aperti["riserva"] = None  # segna la partenza anche prima che la richiesta si apra
             in_corsa += 1
             threading.Thread(target=corri, args=("riserva", crea_riserva), daemon=True).start()
@@ -147,7 +153,7 @@ def _stream_con_riserva(crea, crea_riserva):
             if not _utile(x):
                 continue
             scelto.append(nome)
-            if nome == "riserva":
+            if nome == "riserva" and dopo:
                 logger.info("LLM: ha risposto prima la riserva")
             perdente = aperti.get("riserva" if nome == "principale" else "principale")
             if perdente is not None:
@@ -195,11 +201,16 @@ def _stream_and_speak(client, model, extra, use_tools, pulisci=clean_text_for_tt
                           tools=TOOLS_SCHEMA if use_tools else None,
                           temperature=config.LLM_TEMPERATURE, top_p=config.LLM_TOP_P,
                           max_tokens=config.LLM_MAX_TOKENS, stream=True)
-            stream = _create_completion(model=model, **kwargs) if not (
-                client is providers.groq and model == config.GROQ_MODEL and config.GROQ_MODEL_RISERVA
-            ) else _stream_con_riserva(
+            # Riserva: su Groq un modello piu' piccolo se il grande e' in coda; su
+            # DeepSeek la stessa richiesta doppia da subito, vince la piu' rapida.
+            riserva, dopo = None, 0.0
+            if client is providers.groq and model == config.GROQ_MODEL:
+                riserva, dopo = config.GROQ_MODEL_RISERVA, config.LLM_RISERVA_DOPO
+            elif client is providers.deepseek and config.DEEPSEEK_DOPPIA:
+                riserva = model
+            stream = _create_completion(model=model, **kwargs) if not riserva else _stream_con_riserva(
                 lambda: _create_completion(model=model, **kwargs),
-                lambda: _create_completion(model=config.GROQ_MODEL_RISERVA, **kwargs))
+                lambda: _create_completion(model=riserva, **kwargs), dopo)
 
             for chunk in stream:
                 if state.stop_event.is_set():
@@ -269,10 +280,35 @@ def _stream_and_speak(client, model, extra, use_tools, pulisci=clean_text_for_tt
 
 
 # --- Esecuzione tool-call ----------------------------------------------------
+def _esegui_tool(tc):
+    """Una tool_call -> testo del risultato (mai un errore Python nudo verso il modello)."""
+    fn_name = tc["function"]["name"]
+    fn_args = _parse_tool_args(tc["function"]["arguments"])
+    tools_logger.info(f"CHIAMATA: {fn_name} args={fn_args}")
+    if fn_name in config.SLOW_TOOLS:
+        earcon.play("tool")
+    fn = AVAILABLE_TOOLS.get(fn_name)
+    try:
+        tool_result = fn(**fn_args) if fn else f"Strumento '{fn_name}' sconosciuto."
+    except Exception as e:
+        tool_result = f"Errore in {fn_name}: {e}"
+    # leggi_pagina tronca da se' a un limite piu' largo: qui non va ritagliata.
+    limite = config.LEGGI_PAGINA_MAX_CHARS + 200 if fn_name == "leggi_pagina" else config.MAX_TOOL_OUTPUT_CHARS
+    tool_result = str(tool_result)[:limite]
+    tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
+    return tool_result
+
+
 def _run_tool_calls(tool_calls, content):
-    """Esegue in sequenza le tool_calls richieste dal modello e accoda
-    ciascun risultato in history (mai un errore Python nudo verso il modello)."""
+    """Esegue le tool_calls richieste dal modello e accoda ciascun risultato in
+    history. Se sono tutte di sola lettura (ricerche, meteo) girano in parallelo:
+    due ricerche insieme costano quanto una."""
     history.add_assistant(content, tool_calls)
+    if len(tool_calls) > 1 and all(tc["function"]["name"] in config.TOOL_PARALLELI for tc in tool_calls):
+        with concurrent.futures.ThreadPoolExecutor(len(tool_calls)) as ex:
+            for tc, risultato in zip(tool_calls, ex.map(_esegui_tool, tool_calls)):
+                history.add_tool_result(risultato, tc["id"])
+        return
     for i, tc in enumerate(tool_calls):
         if state.stop_event.is_set():
             # Ogni tool_call deve avere la sua risposta, altrimenti la prossima
@@ -280,19 +316,7 @@ def _run_tool_calls(tool_calls, content):
             for pending in tool_calls[i:]:
                 history.add_tool_result("Operazione annullata.", pending["id"])
             return
-        fn_name = tc["function"]["name"]
-        fn_args = _parse_tool_args(tc["function"]["arguments"])
-        tools_logger.info(f"CHIAMATA: {fn_name} args={fn_args}")
-        if fn_name in config.SLOW_TOOLS:
-            earcon.play("tool")
-        fn = AVAILABLE_TOOLS.get(fn_name)
-        try:
-            tool_result = fn(**fn_args) if fn else f"Strumento '{fn_name}' sconosciuto."
-        except Exception as e:
-            tool_result = f"Errore in {fn_name}: {e}"
-        tool_result = str(tool_result)[:config.MAX_TOOL_OUTPUT_CHARS]
-        tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
-        history.add_tool_result(tool_result, tc["id"])
+        history.add_tool_result(_esegui_tool(tc), tc["id"])
 
 
 def _finalize_reply(user_text, full_reply):
@@ -313,7 +337,10 @@ def query_llm_stream(user_text, pulisci=clean_text_for_tts):
     # Memoria a lungo termine riletta a ogni turno: un 'ricorda' vale dal turno dopo.
     history.messages[0]["content"] = config.SYSTEM_PROMPT + memoria_prompt()
     history.compact_tool_results()  # stubba i tool-result vecchi (turno di grazia)
-    history.add_user(user_text)
+    # Data e ora in coda al messaggio, non nel system prompt: il prefisso resta in
+    # cache e il modello non spende una chiamata a un tool per saperle.
+    ora = datetime.now()
+    history.add_user(f"{user_text}\n[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]")
     # Per il tool 'conferma': esegue solo se l'ultimo messaggio VERO di Giacomo dice si'.
     state.turno_utente += 1
     state.testo_utente = user_text

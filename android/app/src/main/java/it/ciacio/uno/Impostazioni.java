@@ -33,4 +33,13 @@ final class Impostazioni {
     static void salvaSorgente(Context ctx, int sorgente) {
         prefs(ctx).edit().putInt("sorgente", sorgente).apply();
     }
+
+    /** Chat scritta: Uno risponde anche a voce (cuffie) o solo a testo. */
+    static boolean voceInChat(Context ctx) {
+        return prefs(ctx).getBoolean("voce_chat", false);
+    }
+
+    static void salvaVoceInChat(Context ctx, boolean voce) {
+        prefs(ctx).edit().putBoolean("voce_chat", voce).apply();
+    }
 }

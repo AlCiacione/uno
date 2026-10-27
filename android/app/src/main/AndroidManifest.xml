@@ -23,7 +23,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Chat scritta: dalla scorciatoia "Scrivi" sull'icona dell'app. -->
+        <activity
+            android:name=".ScriviActivity"
+            android:exported="false"
+            android:label="Scrivi a Uno"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
 
         <service
             android:name=".UnoService"

@@ -253,14 +253,14 @@ public class UnoService extends Service {
     }
 
     // --- Audio ------------------------------------------------------------------
-    private static AudioAttributes attributi() {
+    static AudioAttributes attributi() {
         return new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
     }
 
-    private static AudioTrack nuovaVoce() {
+    static AudioTrack nuovaVoce() {
         AudioFormat fmt = new AudioFormat.Builder()
                 .setSampleRate(SR_VOCE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
@@ -326,7 +326,7 @@ public class UnoService extends Service {
         main.post(() -> Toast.makeText(this, testo, Toast.LENGTH_LONG).show());
     }
 
-    private static String messaggio(Exception e) {
+    static String messaggio(Exception e) {
         if (e instanceof UnknownHostException || e instanceof ConnectException || e instanceof SocketTimeoutException) {
             return "Non raggiungo Uno: il PC è acceso e Tailscale è attivo?";
         }

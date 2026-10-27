@@ -174,9 +174,10 @@ def _parse_tool_args(raw_args):
 
 
 # --- Streaming verso il TTS -------------------------------------------------
-def _stream_and_speak(client, model, extra, use_tools):
-    """Una chiamata in streaming: yield di ogni frase pronta per il TTS,
-    restituisce (via StopIteration) la coppia (tool_calls, full_reply).
+def _stream_and_speak(client, model, extra, use_tools, pulisci=clean_text_for_tts):
+    """Una chiamata in streaming: yield di ogni frase passata da 'pulisci' (di
+    default pronta per il TTS), restituisce (via StopIteration) la coppia
+    (tool_calls, full_reply).
 
     Gli errori che Groq solleva *durante* lo stream (es. 'Parsing failed' di
     gpt-oss-120b, quando il modello emette una tool-call che il parser harmony
@@ -236,7 +237,7 @@ def _stream_and_speak(client, model, extra, use_tools):
                     ready, sentence = split_ready(sentence, first_chunk)
                     if ready is None:
                         break
-                    cleaned = clean_text_for_tts(ready)
+                    cleaned = pulisci(ready)
                     if cleaned:
                         first_chunk = False
                         spoken = True
@@ -253,7 +254,7 @@ def _stream_and_speak(client, model, extra, use_tools):
             continue
 
         if not tool_calls_acc and sentence.strip() and not state.stop_event.is_set():
-            cleaned = clean_text_for_tts(sentence)
+            cleaned = pulisci(sentence)
             if cleaned:
                 yield cleaned
 
@@ -305,8 +306,9 @@ def _finalize_reply(user_text, full_reply):
 
 
 # --- Orchestrazione: routing + loop tool-call --------------------------------
-def query_llm_stream(user_text):
-    """Routing provider + loop tool-call: generator di frasi TTS-ready."""
+def query_llm_stream(user_text, pulisci=clean_text_for_tts):
+    """Routing provider + loop tool-call: generator di frasi TTS-ready
+    (o come le lascia 'pulisci': str.strip per mostrarle come testo)."""
     client, model, extra = _select_provider(user_text)
     # Memoria a lungo termine riletta a ogni turno: un 'ricorda' vale dal turno dopo.
     history.messages[0]["content"] = config.SYSTEM_PROMPT + memoria_prompt()
@@ -321,7 +323,7 @@ def query_llm_stream(user_text):
         for _ in range(config.MAX_TOOL_HOPS):
             if state.stop_event.is_set():
                 return
-            tool_calls, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=True)
+            tool_calls, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=True, pulisci=pulisci)
             if state.stop_event.is_set():
                 return
 
@@ -336,7 +338,7 @@ def query_llm_stream(user_text):
         # messaggio 'tool' orfano (senza tool_call_id) che alcune API rifiutano.
         history.add_user("Limite di chiamate strumenti raggiunto: "
                          "rispondi ora con le informazioni che hai gia'.")
-        _, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=False)
+        _, full_reply = yield from _stream_and_speak(client, model, extra, use_tools=False, pulisci=pulisci)
         if state.stop_event.is_set():
             return
         _finalize_reply(user_text, full_reply)

@@ -34,7 +34,8 @@ public class MainActivity extends Activity {
 
         col.addView(testo("UNO", 28));
         col.addView(testo("Aggiungi il widget dalla home: tieni premuto su uno spazio vuoto, "
-                + "Widget, UNO. Un tocco ascolta, un altro tocco lo interrompe.", 15));
+                + "Widget, UNO. Un tocco ascolta, un altro tocco lo interrompe. "
+                + "Per scrivere invece di parlare: tieni premuta l'icona di UNO, Scrivi.", 15));
 
         col.addView(testo("Indirizzo del PC", 13));
         EditText url = campo(Impostazioni.url(this), InputType.TYPE_TEXT_VARIATION_URI);

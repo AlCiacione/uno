@@ -13,6 +13,11 @@ POST /chiedi: corpo = audio registrato (webm/ogg/mp4/m4a/wav) oppure testo
   {"testo": "...", "audio": "..."}  inizio di una frase + PCM int16 mono 24 kHz in base64
   {"audio": "..."}                  seguito della stessa frase, man mano che si sintetizza
   {"fine": true} | {"errore": "..."}
+Il testo delle frasi e' quello del modello (cifre, simboli); la voce lo legge ripulito.
+Con l'header `X-Uno-Voce: no` le frasi arrivano senza audio (chat da leggere).
+
+POST /leggi: corpo = testo (text/plain); risposta NDJSON di soli {"audio": ...} e
+{"fine": true}. Sintesi pura, senza LLM: per ascoltare una risposta gia' letta.
 """
 import base64
 import hmac
@@ -33,6 +38,7 @@ from .audio.whisper import transcribe_file
 from .core import state
 from .llm.groq_client import query_llm_stream
 from .logging_setup import logger
+from .text_processing import clean_text_for_tts, split_ready
 
 _ESTENSIONI = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/m4a": "m4a",
                "audio/aac": "m4a", "audio/mpeg": "mp3", "audio/wav": "wav"}
@@ -70,7 +76,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """Turno di conversazione: un solo turno alla volta, condiviso con l'hotkey del PC."""
-        if self.path != "/chiedi":
+        if self.path not in ("/chiedi", "/leggi"):
             self.send_error(404)
             return
         if not self._autorizzato():
@@ -81,6 +87,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         t0 = time.perf_counter()
         body = self.rfile.read(n)
+        if self.path == "/leggi":
+            self._leggi(body.decode("utf-8", "replace"))
+            return
         self._tempi = {"ricevuto": time.perf_counter() - t0}
         mime = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if not state.processing_lock.acquire(blocking=False):
@@ -112,9 +121,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n")
         self.wfile.flush()
 
+    def _leggi(self, testo):
+        """Solo voce, senza LLM ne' history: per ascoltare una risposta gia' letta."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            for frase in _frasi(clean_text_for_tts(testo)):
+                for pcm in tts.blocchi_sintesi(frase, tts.avvia_sintesi(frase)):
+                    self._riga({"audio": base64.b64encode(pcm.tobytes()).decode()})
+            self._riga({"fine": True})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            logger.info("[WEB] client disconnesso durante la lettura")
+
     def _rispondi(self, body, mime):
         """Trascrive (se audio), poi LLM e sintesi in pipeline: mentre una frase
-        viaggia verso il telefono, le successive si stanno gia' sintetizzando."""
+        viaggia verso il telefono, le successive si stanno gia' sintetizzando.
+        Con 'X-Uno-Voce: no' manda solo il testo (chat da leggere)."""
+        voce = (self.headers.get("X-Uno-Voce") or "si").lower() != "no"
         self._t_inizio = time.perf_counter()
         if mime.startswith("text/"):
             testo = body.decode("utf-8", "replace").strip()
@@ -134,32 +159,48 @@ class _Handler(BaseHTTPRequestHandler):
         frasi = queue.Queue(maxsize=3)  # come la coda TTS locale: niente sintesi troppo in anticipo
 
         def produci():
-            """Thread LLM: accoda (frase, sintesi gia' avviata); None = fine."""
+            """Thread LLM: accoda (frase da mostrare, testo da dire, sintesi gia' avviata
+            o None); None = fine. Il testo mostrato tiene cifre e simboli."""
             try:
-                for frase in query_llm_stream(testo):
-                    frasi.put((frase, tts.avvia_sintesi(frase)))
+                for frase in query_llm_stream(testo, pulisci=str.strip):
+                    detta = clean_text_for_tts(frase) if voce else ""
+                    frasi.put((frase, detta, tts.avvia_sintesi(detta) if detta else None))
             finally:
                 frasi.put(None)
 
         threading.Thread(target=produci, daemon=True).start()
         try:
-            while (voce := frasi.get()) is not None:
-                frase, fut = voce
+            while (item := frasi.get()) is not None:
+                frase, detta, fut = item
                 # Il primo blocco porta anche il testo; gli altri solo audio.
                 riga = {"testo": frase}
-                for pcm in tts.blocchi_sintesi(frase, fut):
+                for pcm in (tts.blocchi_sintesi(detta, fut) if fut else ()):
                     riga["audio"] = base64.b64encode(pcm.tobytes()).decode()
                     self._riga(riga)
                     self._tempi.setdefault("primo_audio", time.perf_counter() - self._t_inizio)
                     riga = {}
+                if riga:  # frase senza audio (modalita' testo)
+                    self._riga(riga)
+                    self._tempi.setdefault("primo_testo", time.perf_counter() - self._t_inizio)
             self._riga({"fine": True})
         except BaseException:
             # Client sparito (o altro errore): ferma l'LLM e svuota la coda, cosi'
             # il produttore non resta bloccato su put() e chiude la history pulita.
             state.stop_event.set()
-            while (voce := frasi.get()) is not None:
-                voce[1].cancel()
+            while (item := frasi.get()) is not None:
+                if item[2]:
+                    item[2].cancel()
             raise
+
+
+def _frasi(testo):
+    """Spezza un testo lungo in frasi, cosi' la prima si sente subito."""
+    frasi, resto = [], testo
+    while True:
+        pezzo, resto = split_ready(resto, first=not frasi)
+        if pezzo is None:
+            return [f for f in frasi + [resto] if f.strip()]
+        frasi.append(pezzo)
 
 
 def _livello(body, mime):

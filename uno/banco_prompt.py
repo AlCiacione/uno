@@ -34,7 +34,7 @@ def _usa(provider):
     elif provider == "deepseek":
         if providers.deepseek is None:
             sys.exit("DEEPSEEK_API_KEY mancante nel .env")
-        gc._select_provider = lambda _t: (providers.deepseek, config.DEEPSEEK_MODEL, {})
+        gc._select_provider = lambda _t: (providers.deepseek, config.DEEPSEEK_MODEL, gc._DEEPSEEK_EXTRA)
     elif provider.startswith("openrouter:"):
         if providers.openrouter is None:
             sys.exit("OPENROUTER_API_KEY mancante nel .env")

@@ -43,8 +43,9 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # messo nell'ID, 'deepseek-v4.1-flash' da' 400. L'alias legacy 'deepseek-chat'
 # usato prima risolveva gia' qui.
 DEEPSEEK_MODEL = "deepseek-flash"
-# Modello principale: "deepseek" (qualita' molto superiore, prima frase ~1,5 s, a
-# credito) o "groq" (gratuito, ~0,8 s, gpt-oss inventa di piu'). Banco del
+# Modello principale: "deepseek" (qualita' molto superiore, prima frase ~1,1 s a
+# ragionamento spento, a credito: prezzo doppio nei giorni feriali 02-05 e 07-11 ora
+# italiana) o "groq" (gratuito, ~0,8 s, gpt-oss inventa di piu'). Banco del
 # 27/10/2026. Se DeepSeek non risponde o il credito finisce, si ripiega su Groq.
 LLM_PROVIDER = "deepseek"
 

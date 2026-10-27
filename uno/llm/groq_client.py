@@ -21,12 +21,17 @@ history = ConversationManager(config.SYSTEM_PROMPT)
 
 # --- Selezione provider ---------------------------------------------------
 _GROQ_EXTRA = {"reasoning_effort": config.GROQ_REASONING_EFFORT, "reasoning_format": config.GROQ_REASONING_FORMAT}
+# deepseek-flash ragiona di default: spento, la prima frase passa da ~1,8 a ~1,1 s a
+# parita' di qualita' (27/10/2026). Col ragionamento attivo, poi, le richieste con
+# tool vogliono indietro il reasoning_content dei turni prima (che non teniamo) e
+# la temperatura viene ignorata.
+_DEEPSEEK_EXTRA = {"thinking": {"type": "disabled"}}
 
 
 def _select_provider(user_text):
     """Modello principale da config.LLM_PROVIDER; Groq se DeepSeek non e' configurato."""
     if config.LLM_PROVIDER == "deepseek" and providers.deepseek is not None:
-        return providers.deepseek, config.DEEPSEEK_MODEL, {}
+        return providers.deepseek, config.DEEPSEEK_MODEL, _DEEPSEEK_EXTRA
     return providers.groq, config.GROQ_MODEL, _GROQ_EXTRA
 
 

@@ -198,6 +198,10 @@ public class ScriviActivity extends Activity {
         byte[] corpo = testo.getBytes(StandardCharsets.UTF_8);
         HttpURLConnection c = (HttpURLConnection) new URL(Impostazioni.url(this) + percorso).openConnection();
         conn = c;
+        // Come nel widget: la musica si mette in pausa mentre Uno parla.
+        android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+        android.media.AudioFocusRequest focus = new android.media.AudioFocusRequest.Builder(
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(UnoService.attributi()).build();
         try {
             c.setConnectTimeout(8000);
             c.setReadTimeout(60000);
@@ -226,8 +230,10 @@ public class ScriviActivity extends Activity {
                     if (!m.has("audio")) continue;
                     byte[] pcm = Base64.decode(m.getString("audio"), Base64.DEFAULT);
                     if (traccia == null) {
+                        am.requestAudioFocus(focus);
                         traccia = UnoService.nuovaVoce();
                         traccia.play();
+                        frame += UnoService.silenzioIniziale(traccia);
                     }
                     traccia.write(pcm, 0, pcm.length);
                     frame += pcm.length / 2;
@@ -242,6 +248,7 @@ public class ScriviActivity extends Activity {
                 }
             }
         } finally {
+            am.abandonAudioFocusRequest(focus);
             conn = null;
             c.disconnect();
         }

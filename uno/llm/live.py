@@ -1,0 +1,258 @@
+"""Motore voce Gemini Live: un solo modello ascolta l'audio e risponde a voce,
+al posto di Whisper -> DeepSeek -> Edge (config.MOTORE_VOCE).
+
+La sessione resta aperta fra un turno e l'altro (aprirla costa ~0,6-1 s) e si
+riapre da sola se cade; una sessione nuova riceve gli ultimi turni della
+history condivisa, cosi' Live e pipeline classica si passano il filo del
+discorso. Tool, memoria ed effetto PDA sono gli stessi del motore classico.
+
+Uso: avvia(audio16=...) o avvia(testo=...) -> iteratore di eventi
+  ("utente", trascrizione finora) | ("testo", pezzo detto) | ("audio", PCM int16 24 kHz con effetto)
+Solleva LiveGiu se fallisce prima del primo audio: chi chiama ripiega sul classico."""
+import asyncio
+import json
+import queue
+import threading
+import time
+from datetime import datetime
+
+import numpy as np
+
+from .. import config
+from ..audio import tts
+from ..core import state
+from ..logging_setup import conv_logger, logger
+from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
+from . import apprendimento, pensa
+from .groq_client import _GIORNI, _esegui_tool, history
+
+AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
+_ATTESA_PRIMO_AUDIO = 25.0   # oltre, il turno e' considerato perso (tool lenti compresi)
+
+_loop = asyncio.new_event_loop()
+threading.Thread(target=_loop.run_forever, daemon=True, name="uno-live").start()
+_sessione = None   # sessione Live aperta, o None
+_apertura = None   # context manager di connect(), per chiuderla
+_turno_lock = None  # asyncio.Lock creato nel loop: un turno alla volta sulla sessione
+
+
+class LiveGiu(Exception):
+    """Live non ha dato audio: il turno va rifatto col motore classico."""
+
+
+def disponibile():
+    return config.MOTORE_VOCE == "live" and bool(config.GEMINI_API_KEY)
+
+
+def _config():
+    dichiarazioni = [
+        {"name": f["name"], "description": f.get("description", ""),
+         **({"parameters": f["parameters"]} if f.get("parameters", {}).get("properties") else {})}
+        for f in (t["function"] for t in TOOLS_SCHEMA)] + [pensa.DICHIARAZIONE]
+    cfg = {"response_modalities": ["AUDIO"],
+           "system_instruction": config.SYSTEM_PROMPT + memoria_prompt(),
+           "tools": [{"function_declarations": dichiarazioni}],
+           "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": config.LIVE_VOCE}}},
+           "input_audio_transcription": {}, "output_audio_transcription": {},
+           # Finestra scorrevole: la sessione non muore quando il contesto si riempie.
+           "context_window_compression": {"sliding_window": {}}}
+    if "extended-thinking" in config.LIVE_MODEL:
+        cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
+    return cfg
+
+
+async def _apri():
+    global _sessione, _apertura
+    from google import genai
+    t0 = time.perf_counter()
+    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config())
+    _sessione = await _apertura.__aenter__()
+    turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+             for m in history.messages[1:]
+             if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
+    if turni[-config.LIVE_STORIA_MESSAGGI:]:
+        await _sessione.send_client_content(turns=turni[-config.LIVE_STORIA_MESSAGGI:], turn_complete=False)
+    logger.info(f"[LIVE] sessione aperta in {time.perf_counter() - t0:.2f}s ({config.LIVE_MODEL})")
+
+
+async def _chiudi():
+    global _sessione, _apertura
+    a = _apertura
+    _sessione = _apertura = None
+    if a is not None:
+        try:
+            await a.__aexit__(None, None, None)
+        except Exception:
+            pass
+
+
+async def _manda(audio16, testo):
+    ora = datetime.now()
+    quando = f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
+    if testo:
+        await _sessione.send_client_content(
+            turns=[{"role": "user", "parts": [{"text": f"{testo}\n{quando}"}]}], turn_complete=True)
+        return
+    await _sessione.send_client_content(turns=[{"role": "user", "parts": [{"text": quando}]}],
+                                        turn_complete=False)
+    from google.genai import types
+    for i in range(0, len(audio16), 8000):  # registrazione gia' completa: blocchi da 0,5 s senza pause
+        await _sessione.send_realtime_input(
+            audio=types.Blob(data=audio16[i:i + 8000].tobytes(), mime_type="audio/pcm;rate=16000"))
+    await _sessione.send_realtime_input(audio_stream_end=True)
+
+
+async def _turno(audio16, testo, eventi):
+    """Un turno sulla sessione: eventi in coda, ('fine', (sentito, detto)) alla fine."""
+    global _turno_lock
+    _turno_lock = _turno_lock or asyncio.Lock()
+    async with _turno_lock:
+        for tentativo in (1, 2):  # sessione scaduta fra un turno e l'altro: si riapre una volta
+            try:
+                if _sessione is None:
+                    await _apri()
+                await _manda(audio16, testo)
+                break
+            except Exception:
+                await _chiudi()
+                if tentativo == 2:
+                    raise
+        from google.genai import types
+        fx, sentito, detto, attesi = tts._EffettoVoce(), [], [], 1
+        try:
+            while attesi:  # ogni risposta a un tool apre un altro turno del modello
+                async for r in _sessione.receive():
+                    if r.tool_call:
+                        risposte = []
+                        for fc in r.tool_call.function_calls:
+                            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+                            risultato = await asyncio.to_thread(_esegui_tool, tc)
+                            risposte.append(types.FunctionResponse(id=fc.id, name=fc.name,
+                                                                   response={"result": risultato}))
+                        await _sessione.send_tool_response(function_responses=risposte)
+                        attesi += 1
+                        continue
+                    if r.go_away:
+                        logger.info("[LIVE] il server chiude presto la sessione: si riaprira' al prossimo turno")
+                    sc = r.server_content
+                    if sc is None:
+                        continue
+                    if sc.input_transcription and sc.input_transcription.text:
+                        sentito.append(sc.input_transcription.text)
+                        state.testo_utente = "".join(sentito).strip()  # per il tool 'conferma'
+                        eventi.put(("utente", state.testo_utente))
+                    if sc.model_turn:
+                        for p in sc.model_turn.parts:
+                            if p.inline_data and p.inline_data.data:
+                                eventi.put(("audio", fx.processa(np.frombuffer(p.inline_data.data, np.int16))))
+                    if sc.output_transcription and sc.output_transcription.text:
+                        detto.append(sc.output_transcription.text)
+                        eventi.put(("testo", sc.output_transcription.text))
+                    if sc.turn_complete:
+                        attesi -= 1
+                        break
+                else:
+                    raise ConnectionError("sessione Live chiusa a meta' turno")
+        except BaseException:
+            await _chiudi()  # interrotto o rotto: la prossima volta si riparte da una sessione pulita
+            raise
+        eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
+        eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
+
+
+def _eventi(audio16, testo):
+    """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
+    q = queue.Queue()
+    state.turno_utente += 1
+    if testo:
+        state.testo_utente = testo
+    fut = asyncio.run_coroutine_threadsafe(_turno(audio16, testo, q), _loop)
+    limite = time.monotonic() + _ATTESA_PRIMO_AUDIO
+    try:
+        while True:
+            try:
+                tipo, dato = q.get(timeout=0.05)
+            except queue.Empty:
+                if state.stop_event.is_set():
+                    return
+                if fut.done() and q.empty():
+                    fut.result()  # rilancia l'errore del turno
+                    raise ConnectionError("turno Live finito senza 'fine'")
+                if time.monotonic() > limite:
+                    raise TimeoutError("Live non risponde")
+                continue
+            if tipo == "fine":
+                _registra(*dato)
+                return
+            limite = time.monotonic() + _ATTESA_PRIMO_AUDIO
+            yield tipo, dato
+    finally:
+        if not fut.done():
+            fut.cancel()
+
+
+def _registra(sentito, detto):
+    """Turno concluso: nella history condivisa, nei log e all'apprendimento."""
+    if not sentito:
+        return
+    history.add_user(sentito)
+    conv_logger.info(f"UTENTE: {sentito} (modello={config.LIVE_MODEL})")
+    if detto:
+        history.add_assistant(detto)
+        conv_logger.info(f"UNO: {detto}")
+        apprendimento.registra_turno(sentito, detto)
+    history.trim()
+
+
+def avvia(audio16=None, testo=None):
+    """Iteratore degli eventi del turno, col primo audio gia' arrivato; LiveGiu se non arriva."""
+    gen = _eventi(audio16, testo)
+    prima = []
+    try:
+        for ev in gen:
+            prima.append(ev)
+            if ev[0] == "audio":
+                return _riprendi(prima, gen)
+    except Exception as e:
+        logger.warning(f"[LIVE] turno fallito prima dell'audio ({e!r}): ripiego sul motore classico")
+        raise LiveGiu(str(e)) from e
+    if state.stop_event.is_set():
+        return iter(prima)
+    raise LiveGiu("nessun audio")
+
+
+def _riprendi(prima, gen):
+    """Gli eventi gia' letti, poi il resto; chiuderlo chiude il turno (non come itertools.chain)."""
+    try:
+        yield from prima
+        yield from gen
+    finally:
+        gen.close()
+
+
+def solo_audio(eventi):
+    """Solo i blocchi audio degli eventi; chiuderlo chiude anche il turno."""
+    try:
+        for tipo, dato in eventi:
+            if tipo == "audio":
+                yield dato
+    finally:
+        eventi.close()
+
+
+def prepara():
+    """Apre la sessione in anticipo (avvio, tocco del widget), se non c'e' gia'."""
+    if not disponibile():
+        return
+
+    async def _p():
+        global _turno_lock
+        _turno_lock = _turno_lock or asyncio.Lock()
+        async with _turno_lock:
+            if _sessione is None:
+                try:
+                    await _apri()
+                except Exception as e:
+                    logger.warning(f"[LIVE] apertura anticipata fallita: {e!r}")
+    asyncio.run_coroutine_threadsafe(_p(), _loop)

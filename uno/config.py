@@ -53,6 +53,23 @@ LLM_PROVIDER = "deepseek"
 # prove del 27/10/2026. Costo quasi nullo: il prompt e' quasi tutto in cache.
 DEEPSEEK_DOPPIA = True
 
+# --- Motore voce: "live" (Gemini Live: ascolta e risponde a voce, un solo modello)
+# o "classico" (Silero/Whisper -> DeepSeek -> Edge). Per tornare indietro basta
+# "classico"; se Live non risponde, il turno ripiega da solo sul classico.
+# Nessuna chiave Gemini = classico. La chat scritta senza voce resta classica.
+MOTORE_VOCE = "live"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+LIVE_MODEL = "gemini-3.8-live-extended-thinking"
+LIVE_THINKING = "low"                 # solo per i modelli -extended-thinking
+LIVE_VOCE = "Aoede"                   # voci di Google: Aoede, Kore, Leda, Zephyr...
+LIVE_STORIA_MESSAGGI = 12             # turni di history passati a una sessione nuova
+# Tool 'pensaci_bene' (solo Live): problemi difficili a un modello che ragiona.
+# Tetti giornalieri contati su file in DATA_DIR/pensaci_bene.json.
+PENSA_MODEL = "gemini-4-hydrogen"
+PENSA_LIVELLO = "medium"              # low, medium, high, xhigh
+PENSA_MAX_GIORNO = 20                 # chiamate a Hydrogen al giorno (piano gratuito)
+PENSA_DEEPSEEK_MAX_GIORNO = 20        # ripiego su DeepSeek col ragionamento, a credito
+
 LLM_TEMPERATURE = 0.3                 # a 0,7 inventava orari di treni e chimica; a 0,3 no, e il tono regge (banco 27/10/2026)
 LLM_TOP_P = 0.85
 LLM_MAX_TOKENS = 1024

@@ -6,8 +6,10 @@ from pynput import keyboard
 
 from . import config, server
 from .audio import earcon, tts, vad
+from .audio.pcm import to_pcm16
 from .audio.whisper import transcribe_audio
 from .core import state
+from .llm import live
 from .llm.groq_client import query_llm_stream
 from .logging_setup import logger
 from .ui.status_ui import StatusUI
@@ -40,7 +42,10 @@ def run_interaction_cycle():
             # ponytail: il microfono potrebbe captare l'inizio del suono; se il VAD scatta
             # a vuoto, ritardare l'ascolto di ~100 ms
             state.set_status(config.UI_COLOR_LISTEN)
-            tts.prewarm()  # scalda DNS/TLS verso Edge mentre l'utente parla
+            if live.disponibile():
+                live.prepara()  # apre la sessione Live mentre l'utente parla, se era caduta
+            else:
+                tts.prewarm()  # scalda DNS/TLS verso Edge mentre l'utente parla
             audio_array = vad.record_with_vad()
             state.timing["fine_parlato"] = time.perf_counter()
 
@@ -48,6 +53,16 @@ def run_interaction_cycle():
                 return
 
             state.set_status(config.UI_COLOR_THINK)
+            if live.disponibile():
+                try:
+                    eventi = live.avvia(audio16=to_pcm16(audio_array))
+                    state.timing["stt"] = state.timing["primo_chunk_llm"] = time.perf_counter()
+                    state.set_status(config.UI_COLOR_SPEAK)
+                    state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
+                    speech_enqueued = True
+                    return
+                except live.LiveGiu:
+                    pass  # si rifa' il turno col motore classico, qui sotto
             user_text = transcribe_audio(audio_array)
             if not user_text or state.stop_event.is_set():
                 return
@@ -122,6 +137,7 @@ def main():
     vad.start_audio_stream()
     tts.start_worker()
     server.avvia()
+    live.prepara()
     state.ui_app = StatusUI()
     threading.Thread(target=start_background_listeners, daemon=True).start()
     state.ui_app.run()

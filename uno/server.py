@@ -25,6 +25,7 @@ import io
 import json
 import os
 import queue
+import re
 import threading
 import time
 import wave
@@ -37,6 +38,7 @@ from .audio import tts
 from .audio.whisper import transcribe_file
 from .core import state
 from .llm.groq_client import query_llm_stream
+from .llm import live
 from .logging_setup import logger
 from .text_processing import clean_text_for_tts, split_ready
 
@@ -135,12 +137,59 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             logger.info("[WEB] client disconnesso durante la lettura")
 
+    def _rispondi_live(self, body, mime):
+        """Turno col motore Live (audio WAV 16 kHz o testo, risposta a voce). False se
+        Live e' giu' prima del primo audio: allora il turno lo rifa' il motore classico."""
+        if mime.startswith("text/"):
+            kw = {"testo": body.decode("utf-8", "replace").strip()}
+        else:
+            with open(os.path.join(config.DATA_DIR, "ultimo_audio_web.wav"), "wb") as f:
+                f.write(body)
+            try:
+                with wave.open(io.BytesIO(body)) as w:
+                    if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+                        return False
+                    kw = {"audio16": np.frombuffer(w.readframes(w.getnframes()), np.int16)}
+            except (wave.Error, EOFError):
+                return False
+        state.set_status(config.UI_COLOR_THINK)
+        try:
+            eventi = live.avvia(**kw)
+        except live.LiveGiu:
+            return True if state.stop_event.is_set() else False
+        utente, detto = "", ""
+        try:
+            for tipo, dato in eventi:
+                if tipo == "utente":
+                    utente = dato
+                elif tipo == "testo":
+                    detto += dato
+                elif len(dato):
+                    riga = {"audio": base64.b64encode(dato.tobytes()).decode()}
+                    # Il testo viaggia a frasi intere: la trascrizione arriva a pezzetti.
+                    fine = max((m.end() for m in _FINE_FRASE_RE.finditer(detto)), default=0)
+                    if fine:
+                        riga["testo"], detto = detto[:fine].strip(), detto[fine:]
+                    self._riga(riga)
+                    self._tempi.setdefault("primo_audio", time.perf_counter() - self._t_inizio)
+            if detto.strip():
+                self._riga({"testo": detto.strip()})
+            if utente:
+                self._riga({"utente": utente})
+            self._riga({"fine": True})
+        finally:
+            eventi.close()
+        return True
+
     def _rispondi(self, body, mime):
         """Trascrive (se audio), poi LLM e sintesi in pipeline: mentre una frase
         viaggia verso il telefono, le successive si stanno gia' sintetizzando.
         Con 'X-Uno-Voce: no' manda solo il testo (chat da leggere)."""
         voce = (self.headers.get("X-Uno-Voce") or "si").lower() != "no"
         self._t_inizio = time.perf_counter()
+        if voce and live.disponibile() and (mime.startswith("text/") or mime == "audio/wav"):
+            if self._rispondi_live(body, mime):
+                return
         if mime.startswith("text/"):
             testo = body.decode("utf-8", "replace").strip()
         else:
@@ -191,6 +240,9 @@ class _Handler(BaseHTTPRequestHandler):
                 if item[2]:
                     item[2].cancel()
             raise
+
+
+_FINE_FRASE_RE = re.compile(r'[.!?…](?=\s)')
 
 
 def _frasi(testo):

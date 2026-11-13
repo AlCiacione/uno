@@ -305,6 +305,19 @@ def _blocchi(text, fut):
 
 
 # --- API pubblica della coda TTS -------------------------------------------
+class Flusso:
+    """Audio gia' pronto (motore Live: PCM con effetto) da accodare come una frase.
+    cancel() chiude il generatore, e con lui il turno Live che lo alimenta."""
+
+    def __init__(self, blocchi):
+        self.blocchi = blocchi
+
+    def cancel(self):
+        close = getattr(self.blocchi, "close", None)
+        if close:
+            close()
+
+
 def avvia_sintesi(text):
     """Avvia subito la sintesi Edge in background; l'audio si ritira con blocchi_sintesi()."""
     sink = queue.Queue()
@@ -362,7 +375,7 @@ def _worker(stream):
             try:
                 if text is None or state.stop_event.is_set():
                     continue
-                for chunk in _blocchi(text, fut):
+                for chunk in (fut.blocchi if isinstance(fut, Flusso) else _blocchi(text, fut)):
                     if state.stop_event.is_set():
                         break
                     state.timing.setdefault("primo_audio", time.perf_counter())

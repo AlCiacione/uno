@@ -131,9 +131,21 @@ def start_background_listeners():
         listener.join()
 
 
+def _gia_avviato():
+    """True se un altro UNO e' gia' acceso (mutex di Windows): due istanze
+    rispondono entrambe a F8, con due voci sovrapposte."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    main._mutex = k32.CreateMutexW(None, False, "Local\\UNO_2.0")  # resta aperto finche' vive il processo
+    return k32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+
+
 def main():
     """Avvia audio, TTS e UI di stato, poi l'hotkey listener in background;
     il main thread resta sul mainloop Tkinter (deve girare sul thread principale)."""
+    if _gia_avviato():
+        logger.warning("UNO e' gia' acceso: questa seconda istanza si chiude")
+        return
     vad.start_audio_stream()
     tts.start_worker()
     server.avvia()

@@ -62,7 +62,11 @@ def _config():
            "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": config.LIVE_VOCE}}},
            "input_audio_transcription": {}, "output_audio_transcription": {},
            # Finestra scorrevole: la sessione non muore quando il contesto si riempie.
-           "context_window_compression": {"sliding_window": {}}}
+           "context_window_compression": {"sliding_window": {}},
+           # La fine della frase la decide UNO (Silero sul PC, VAD sul telefono) e l'audio
+           # arriva gia' senza il silenzio finale: col VAD di Google il turno restava
+           # appeso ad aspettare un silenzio che non arrivava. Inizio/fine li segnaliamo noi.
+           "realtime_input_config": {"automatic_activity_detection": {"disabled": True}}}
     if "extended-thinking" in config.LIVE_MODEL:
         cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
     return cfg
@@ -105,10 +109,11 @@ async def _manda(audio16, testo):
     await _sessione.send_client_content(turns=[{"role": "user", "parts": [{"text": quando}]}],
                                         turn_complete=False)
     from google.genai import types
+    await _sessione.send_realtime_input(activity_start={})
     for i in range(0, len(audio16), 8000):  # registrazione gia' completa: blocchi da 0,5 s senza pause
         await _sessione.send_realtime_input(
             audio=types.Blob(data=audio16[i:i + 8000].tobytes(), mime_type="audio/pcm;rate=16000"))
-    await _sessione.send_realtime_input(audio_stream_end=True)
+    await _sessione.send_realtime_input(activity_end={})
 
 
 async def _turno(audio16, testo, eventi):

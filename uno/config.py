@@ -187,6 +187,8 @@ SERVER_MAX_BYTES = 10 * 1024 * 1024   # tetto al corpo di una richiesta (~10 min
 # --- Hotkey e UI ---
 HOTKEY_PRIMARY = '<ctrl>+<alt>+<space>'
 HOTKEY_SECONDARY = '<f8>'
+# Conversazione fluida: F8 accende/spegne; senza parole per tanto si spegne da sola.
+CONVERSAZIONE_SILENZIO = 60
 
 UI_COLOR_IDLE = "#333333"
 UI_COLOR_LISTEN = "#00FF00"

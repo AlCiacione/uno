@@ -247,6 +247,23 @@ servizi esterni.
 Restano in locale: la memoria (`uno/data/memoria.json`) e i log
 (`uno/logs/`), che contengono anche il testo delle conversazioni.
 
+## Possibili migliorie
+
+- **Interruzione a voce anche senza cuffie (PC).** Oggi Uno si interrompe solo
+  con F8. Prova del 13/11/2026 con il filtro anti-eco WebRTC
+  (`livekit.rtc.AudioProcessingModule`, eco + rumore): la voce di Uno captata
+  dal microfono scende da -45 a -61 dBFS, e Silero la scambia per parlato nello
+  0% dei blocchi invece del 78%. Da verificare che la voce di Giacomo passi
+  mentre Uno parla. Due strade:
+  - microfono in streaming continuo verso Live, che gestisce da solo fine frase
+    e interruzioni (meno codice, niente attesa locale del silenzio; ma tutto
+    cio' che sente il microfono a conversazione accesa va a Google);
+  - Silero locale sul microfono filtrato che ferma Uno e decide cosa mandare
+    (a Google solo le frasi, stop istantaneo; piu' codice).
+- **Telefono in streaming.** L'app manda la registrazione intera a fine frase:
+  con il microfono in streaming verso Live si arriverebbe ai ~0,4-0,7 s
+  misurati sul PC. Android ha gia' un anti-eco di sistema.
+
 ## Come tornare indietro
 
 - Motore voce precedente: in `uno/config.py` imposta `MOTORE_VOCE = "classico"`.

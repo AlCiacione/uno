@@ -77,6 +77,13 @@ _ATTESA = {
         "Assemblo un piccolo programma. Non fargli domande personali.",
         "Lancio i processi in parallelo. Tutti e otto i core al lavoro.",
     ],
+    # Solo motore Live: il ragionamento lungo (Hydrogen) puo' durare 15-30 s.
+    "pensaci_bene": [
+        "Questa merita il cervello grosso. Lo sveglio, ci vorrà qualche secondo.",
+        "Passo la domanda al nucleo di calcolo profondo. Mettiti comodo.",
+        "Attivo i processori di riserva. Questa è roba seria.",
+        "Ci ragiono a fondo, Socio. Dammi un po' di tempo.",
+    ],
 }
 
 

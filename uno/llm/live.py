@@ -10,6 +10,9 @@ Uso: avvia(audio16=...) o avvia(testo=...) -> iteratore di eventi
   ("utente", trascrizione finora) | ("testo", pezzo detto) | ("audio", PCM int16 24 kHz con effetto)
 Solleva LiveGiu se fallisce prima del primo audio: chi chiama ripiega sul classico."""
 import asyncio
+import hashlib
+import os
+import random
 import json
 import queue
 import threading
@@ -24,10 +27,14 @@ from ..core import state
 from ..logging_setup import conv_logger, logger
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 from . import apprendimento, pensa
-from .groq_client import _GIORNI, _esegui_tool, history
+from .groq_client import _ATTESA, _GIORNI, _esegui_tool, history
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
-_ATTESA_PRIMO_AUDIO = 25.0   # oltre, il turno e' considerato perso (tool lenti compresi)
+_ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (pensaci_bene compreso)
+# Battute d'attesa dette con la voce di Live: generate una volta e salvate, perche'
+# mentre un tool lavora il modello tace (con Hydrogen anche 20 s).
+_DIR_ATTESE = os.path.join(config.DATA_DIR, "attese_live")
+_generazione = None  # Future della generazione in corso, o None
 
 _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True, name="uno-live").start()
@@ -65,7 +72,8 @@ async def _apri():
     global _sessione, _apertura
     from google import genai
     t0 = time.perf_counter()
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    # Live sta solo su v1beta: col default dell'SDK 3.x la connessione da' 404.
+    client = genai.Client(api_key=config.GEMINI_API_KEY, http_options={"api_version": "v1beta"})
     _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config())
     _sessione = await _apertura.__aenter__()
     turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
@@ -119,11 +127,18 @@ async def _turno(audio16, testo, eventi):
                 if tentativo == 2:
                     raise
         from google.genai import types
-        fx, sentito, detto, attesi = tts._EffettoVoce(), [], [], 1
+        fx, sentito, detto, attesi, parlato = tts._EffettoVoce(), [], [], 1, False
         try:
             while attesi:  # ogni risposta a un tool apre un altro turno del modello
                 async for r in _sessione.receive():
                     if r.tool_call:
+                        if not parlato:  # tool lento e ancora nessuna parola: battuta d'attesa
+                            for fc in r.tool_call.function_calls:
+                                battuta = _battuta(fc.name)
+                                if battuta is not None:
+                                    eventi.put(("audio", fx.processa(battuta)))
+                                    parlato = True
+                                    break
                         risposte = []
                         for fc in r.tool_call.function_calls:
                             tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
@@ -146,6 +161,7 @@ async def _turno(audio16, testo, eventi):
                         for p in sc.model_turn.parts:
                             if p.inline_data and p.inline_data.data:
                                 eventi.put(("audio", fx.processa(np.frombuffer(p.inline_data.data, np.int16))))
+                                parlato = True
                     if sc.output_transcription and sc.output_transcription.text:
                         detto.append(sc.output_transcription.text)
                         eventi.put(("testo", sc.output_transcription.text))
@@ -241,10 +257,55 @@ def solo_audio(eventi):
         eventi.close()
 
 
+def _file_battuta(frase):
+    return os.path.join(_DIR_ATTESE, f"{config.LIVE_VOCE}_{hashlib.md5(frase.encode()).hexdigest()[:12]}.pcm")
+
+
+def _battuta(tool):
+    """PCM grezzo (24 kHz) di una battuta d'attesa gia' generata per 'tool', o None."""
+    pronte = [f for f in map(_file_battuta, _ATTESA.get(tool, [])) if os.path.exists(f)]
+    return np.fromfile(random.choice(pronte), np.int16) if pronte else None
+
+
+async def _genera_battute():
+    """Fa dire a Live, una per una, le battute che mancano, su una sessione a parte."""
+    from google import genai
+    mancanti = [f for frasi in _ATTESA.values() for f in frasi if not os.path.exists(_file_battuta(f))]
+    if not mancanti:
+        return
+    os.makedirs(_DIR_ATTESE, exist_ok=True)
+    client = genai.Client(api_key=config.GEMINI_API_KEY, http_options={"api_version": "v1beta"})
+    cfg = {"response_modalities": ["AUDIO"],
+           "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": config.LIVE_VOCE}}},
+           "system_instruction": "Sei la voce di Uno, un'IA ironica e sicura di se'. Ripeti ESATTAMENTE il testo "
+                                 "tra virgolette, con naturalezza e un filo di ironia, senza aggiungere altro."}
+    async with client.aio.live.connect(model=config.LIVE_MODEL, config=cfg) as s:
+        for frase in mancanti:
+            await s.send_client_content(turns=[{"role": "user", "parts": [{"text": f"«{frase}»"}]}],
+                                        turn_complete=True)
+            pcm = []
+            async for r in s.receive():
+                sc = r.server_content
+                if sc and sc.model_turn:
+                    pcm += [p.inline_data.data for p in sc.model_turn.parts if p.inline_data and p.inline_data.data]
+                if sc and sc.turn_complete:
+                    break
+            if pcm:
+                with open(_file_battuta(frase), "wb") as f:
+                    f.write(b"".join(pcm))
+    logger.info(f"[LIVE] battute d'attesa generate: {len(mancanti)}")
+
+
 def prepara():
-    """Apre la sessione in anticipo (avvio, tocco del widget), se non c'e' gia'."""
+    """Apre la sessione in anticipo (avvio, tocco del widget), se non c'e' gia';
+    alla prima occasione genera in sottofondo le battute d'attesa che mancano."""
+    global _generazione
     if not disponibile():
         return
+    if _generazione is None:
+        _generazione = asyncio.run_coroutine_threadsafe(_genera_battute(), _loop)
+        _generazione.add_done_callback(
+            lambda f: f.exception() and logger.warning(f"[LIVE] battute d'attesa non generate: {f.exception()!r}"))
 
     async def _p():
         global _turno_lock

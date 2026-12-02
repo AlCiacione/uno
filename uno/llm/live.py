@@ -25,9 +25,12 @@ from .. import config
 from ..audio import tts
 from ..core import state
 from ..logging_setup import conv_logger, logger
+from ..tools.dispatcher import ATTESA as _ATTESA, GIORNI as _GIORNI, esegui_tool as _esegui_tool
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 from . import apprendimento, pensa
-from .groq_client import _ATTESA, _GIORNI, _esegui_tool, history
+from .history import ConversationManager
+
+history = ConversationManager(config.SYSTEM_PROMPT)
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
 _ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (pensaci_bene compreso)
@@ -49,7 +52,7 @@ class LiveGiu(Exception):
 
 
 def disponibile():
-    return config.MOTORE_VOCE == "live" and bool(config.GEMINI_API_KEY)
+    return bool(config.GEMINI_API_KEY)
 
 
 def _config():

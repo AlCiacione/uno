@@ -4,7 +4,6 @@ Whitelist notifiche, Gatekeeper NO_OP e Orchestrator asyncio.
 `uv run python -m uno.core.test_orchestrator` dalla root del progetto.
 """
 import asyncio
-import inspect
 import logging
 import os
 import tempfile
@@ -14,7 +13,7 @@ from unittest import mock
 os.environ.setdefault("GROQ_API_KEY", "test-offline")
 logging.disable(logging.CRITICAL)
 
-from uno import config, server
+from uno import config
 from uno.core import state
 from uno.core.events import Event, EventBus, Priority
 from uno.core.orchestrator import Orchestrator
@@ -168,20 +167,12 @@ def _test_orchestrator_e2e():
         state.pc_state, state.phase, state.muted = old_pc, old_phase, old_muted
 
 
-def _test_server_bypass_dnd():
-    # server.do_POST (/chiedi) non consulta mai PolicyEngine/is_dnd_active:
-    # le richieste esplicite Android bypassano il DND locale.
-    src = inspect.getsource(server._Handler.do_POST)
-    assert "is_dnd_active" not in src
-
-
 def demo():
     _test_event_bus()
     _test_policy_dnd_cooldown_deferred()
     _test_privacy_e_whitelist()
     _test_gatekeeper()
     _test_orchestrator_e2e()
-    _test_server_bypass_dnd()
     print("ok")
 
 

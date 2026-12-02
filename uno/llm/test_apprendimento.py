@@ -37,7 +37,7 @@ def demo():
         chiamate = []
         finto = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(
             create=lambda **k: chiamate.append(k) or _risposta('{"aggiungi": ["Lavora su UNO"]}'))))
-        with patch.object(ap.providers, "groq", finto):
+        with patch.object(ap.providers, "deepseek", finto):
             ap._turni[:] = [("ok", "Bene.")]
             ap._rivedi()
             assert not chiamate

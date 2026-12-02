@@ -15,7 +15,6 @@ _SECRETS = tuple(
         config.GEMINI_API_KEY,
         config.TAVILY_API_KEY,
         config.WOLFRAM_APP_ID,
-        config.SERVER_TOKEN,
     )
     if isinstance(v, str) and v
 )

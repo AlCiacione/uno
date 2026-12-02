@@ -72,17 +72,19 @@ def _rivedi():
     # Solo le parole di Giacomo contano per la soglia: "ok grazie" non insegna niente.
     if sum(len(u) for u, _ in turni) < config.APPRENDI_MIN_CARATTERI:
         return
+    if providers.deepseek is None:
+        return
     fatti = memoria_fatti()
     dialogo = "\n".join(f"Giacomo: {u}\nUno: {r}" for u, r in turni)
     try:
-        resp = providers.groq.chat.completions.create(
+        resp = providers.deepseek.chat.completions.create(
             model=config.APPRENDI_MODEL,
             messages=[{"role": "user", "content": _PROMPT.format(
                 oggi=date.today().strftime("%A %d/%m/%Y"),
                 fatti="\n".join(f"- {f}" for f in fatti) or "(nessuno)", dialogo=dialogo)}],
             response_format={"type": "json_object"},
-            extra_body={"reasoning_effort": "medium", "reasoning_format": "hidden"},  # fuori dal percorso critico: la latenza non conta
-            temperature=0.2, max_tokens=1500)  # il reasoning consuma token: con 400 il JSON arrivava vuoto
+            extra_body={"thinking": {"type": "disabled"}},
+            temperature=0.2, max_tokens=800)
         esito = json.loads(resp.choices[0].message.content or "{}")
     except Exception as e:
         tools_logger.warning(f"[APPRENDIMENTO] revisione fallita: {e}")

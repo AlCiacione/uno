@@ -228,15 +228,12 @@ def _default_gatekeeper_llm(snapshot: str) -> str:
         "Rispondi esattamente NO_OP salvo un motivo concreto e utile per intervenire ora. "
         "Se intervieni, scrivi una sola frase breve in italiano senza markdown."
     )
-    if config.LLM_PROVIDER == "deepseek" and providers.deepseek is not None:
-        client, model = providers.deepseek, config.DEEPSEEK_MODEL
-    elif providers.groq is not None:
-        client, model = providers.groq, config.GROQ_MODEL_FALLBACK or config.GROQ_MODEL
-    else:
+    if providers.deepseek is None:
         return "NO_OP"
-    resp = client.chat.completions.create(
-        model=model,
+    resp = providers.deepseek.chat.completions.create(
+        model=config.DEEPSEEK_MODEL,
         messages=[{"role": "user", "content": prompt}],
+        extra_body={"thinking": {"type": "disabled"}},
         temperature=0.1,
         max_tokens=80,
     )

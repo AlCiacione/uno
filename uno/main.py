@@ -1,7 +1,7 @@
-"""Entry point UNO 3.0: avvia core asyncio (uno-core), audio/server e UI Tkinter su main thread."""
+"""Entry point UNO 3.0: avvia core asyncio (uno-core), audio e UI Tkinter su main thread."""
 from pynput import keyboard
 
-from . import config, server
+from . import config
 from .audio import earcon, tts, vad
 from .core import state
 from .core.events import Priority
@@ -20,14 +20,13 @@ def _gia_avviato():
 
 
 def main():
-    """Avvia audio, TTS, server, orchestratore uno-core e UI Tkinter (main thread)."""
+    """Avvia audio, TTS, orchestratore uno-core e UI Tkinter (main thread)."""
     if _gia_avviato():
         logger.warning("UNO e' gia' acceso: questa seconda istanza si chiude")
         return
 
     vad.start_audio_stream()
     tts.start_worker()
-    server.avvia()
 
     # Nota UNO 3.0: nessuna chiamata a live.prepara() all'avvio (0 token a riposo).
     orch = Orchestrator()
@@ -49,7 +48,6 @@ def main():
     state.ui_app = ui_app
 
     orch.add_shutdown_hook(listener.stop)
-    orch.add_shutdown_hook(server.ferma)
     orch.add_shutdown_hook(live.chiudi)
     orch.add_shutdown_hook(vad.stop_audio_stream)
     orch.add_shutdown_hook(tts.drain_pending)

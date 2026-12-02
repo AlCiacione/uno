@@ -6,12 +6,10 @@ import time
 from .. import config
 from ..audio import earcon, tts, vad
 from ..audio.pcm import to_pcm16
-from ..audio.whisper import transcribe_audio
 from ..daemon.context_watcher import ContextWatcher
 from ..daemon.file_watcher import FileWatcher
 from ..daemon.notifications import NotificationsWatcher
 from ..llm import live
-from ..llm.groq_client import query_llm_stream
 from ..logging_setup import logger
 from . import state
 from .events import Event, EventBus, Priority
@@ -33,7 +31,7 @@ def _log_latency():
 
 
 def run_interaction_cycle(bip: bool = True) -> bool:
-    """earcon -> ascolto (VAD) -> trascrizione -> risposta LLM in streaming verso il TTS."""
+    """earcon -> ascolto (VAD) -> Gemini 3.8 Live (voce e tool calling)."""
     state.stop_event.clear()
     tts.drain_pending()
 
@@ -46,9 +44,7 @@ def run_interaction_cycle(bip: bool = True) -> bool:
                 earcon.play("ascolto")
             state.set_status(config.UI_COLOR_LISTEN)
             if live.disponibile():
-                live.prepara()  # pre-warm on-demand quando l'utente parla
-            else:
-                tts.prewarm()
+                live.prepara()  # pre-warm on-demand mentre l'utente parla
             audio_array = vad.record_with_vad()
             state.timing["fine_parlato"] = time.perf_counter()
 
@@ -57,29 +53,26 @@ def run_interaction_cycle(bip: bool = True) -> bool:
 
             state.phase = state.AgentPhase.THINKING
             state.set_status(config.UI_COLOR_THINK)
-            if live.disponibile():
-                try:
-                    eventi = live.avvia(audio16=to_pcm16(audio_array))
-                    state.timing["stt"] = state.timing["primo_chunk_llm"] = time.perf_counter()
-                    state.phase = state.AgentPhase.SPEAKING
-                    state.set_status(config.UI_COLOR_SPEAK)
-                    state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
-                    speech_enqueued = True
-                    return True
-                except live.LiveGiu:
-                    pass
-            user_text = transcribe_audio(audio_array)
-            if not user_text or state.stop_event.is_set():
-                return True
-            state.timing["stt"] = time.perf_counter()
-
-            for sentence in query_llm_stream(user_text):
-                state.timing.setdefault("primo_chunk_llm", time.perf_counter())
-                if state.stop_event.is_set():
-                    break
-                state.phase = state.AgentPhase.SPEAKING
-                tts.say(sentence)
+            if not live.disponibile():
+                state.set_status(config.UI_COLOR_ERROR)
+                tts.say("Chiave Gemini mancante: impossibile avviare Live.")
                 speech_enqueued = True
+                return True
+
+            try:
+                eventi = live.avvia(audio16=to_pcm16(audio_array))
+                state.timing["stt"] = state.timing["primo_chunk_llm"] = time.perf_counter()
+                state.phase = state.AgentPhase.SPEAKING
+                state.set_status(config.UI_COLOR_SPEAK)
+                state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
+                speech_enqueued = True
+                return True
+            except live.LiveGiu as e:
+                logger.warning(f"[LIVE] turno fallito: {e}")
+                state.set_status(config.UI_COLOR_ERROR)
+                tts.say("Live non risponde, riprova tra un attimo.")
+                speech_enqueued = True
+                return True
 
         except Exception as e:
             state.set_status(config.UI_COLOR_ERROR)

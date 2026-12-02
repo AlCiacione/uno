@@ -19,56 +19,28 @@ LOG_FILE_TOOLS = os.path.join(LOG_DIR, "tool_e_comandi.log")          # solo chi
 LOG_MAX_BYTES = 5 * 1024 * 1024       # dimensione massima di un file di log prima della rotazione
 LOG_BACKUP_COUNT = 3                  # quanti file ruotati tenere in archivio
 
-# --- LLM: Groq per il loop conversazionale, DeepSeek per il coding pesante ---
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+# --- LLM: Gemini 3.8 Live (voce + tool calling) + DeepSeek V4.1 Flash (ragionamento/testo) ---
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")  # opzionale, tenuto solo per redactor log
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-GROQ_MODEL = "openai/gpt-oss-120b"
-GROQ_MODEL_FALLBACK = "openai/gpt-oss-20b"   # su 429 di GROQ_MODEL (Qwen3.8 ragiona sempre: 16-17 s)
-# Riserva contro le code di Groq: se GROQ_MODEL non ha scritto nulla dopo
-# LLM_RISERVA_DOPO secondi parte la stessa richiesta qui, e vince il piu' rapido.
-# Misurato il 26/10/2026: gpt-oss-120b mediana ~0,45 s ma picchi di 2,6-4 s;
-# gpt-oss-20b ~0,4 s. Qwen3.8 non va bene: ragiona sempre, 16-17 s.
-GROQ_MODEL_RISERVA = "openai/gpt-oss-20b"
-LLM_RISERVA_DOPO = 1.0
-GROQ_REASONING_EFFORT = "low"              # sforzo di ragionamento: basso, la latenza conta piu' del resto
-GROQ_REASONING_FORMAT = "hidden"  # il reasoning non deve mai finire nel TTS
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
-# OpenRouter: un'unica chiave per provare piu' modelli (banco: python -m uno.banco_prompt openrouter:<modello>)
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-# Gli unici ID accettati sono 'deepseek-flash' (= DeepSeek-V4.1-Flash) e
-# 'deepseek-v4-pro' (= DeepSeek-V4-Pro-0813): il numero di versione non va
-# messo nell'ID, 'deepseek-v4.1-flash' da' 400. L'alias legacy 'deepseek-chat'
-# usato prima risolveva gia' qui.
+# 'deepseek-flash' = DeepSeek-V4.1-Flash (~200 tk/s)
 DEEPSEEK_MODEL = "deepseek-flash"
-# Modello principale: "deepseek" (qualita' molto superiore, prima frase ~1,1 s a
-# ragionamento spento, a credito: prezzo doppio nei giorni feriali 02-05 e 07-11 ora
-# italiana) o "groq" (gratuito, ~0,8 s, gpt-oss inventa di piu'). Banco del
-# 27/10/2026. Se DeepSeek non risponde o il credito finisce, si ripiega su Groq.
-LLM_PROVIDER = "deepseek"
-# Ogni richiesta a DeepSeek parte doppia e vince la prima che scrive (l'altra si
-# chiude subito): primo token mediana 0,72 -> 0,61 s, massimo 1,38 -> 0,81 s su 16
-# prove del 27/10/2026. Costo quasi nullo: il prompt e' quasi tutto in cache.
-DEEPSEEK_DOPPIA = True
 
-# --- Motore voce: "live" (Gemini Live: ascolta e risponde a voce, un solo modello)
-# o "classico" (Silero/Whisper -> DeepSeek -> Edge). Per tornare indietro basta
-# "classico"; se Live non risponde, il turno ripiega da solo sul classico.
-# Nessuna chiave Gemini = classico. La chat scritta senza voce resta classica.
-MOTORE_VOCE = "live"
+# --- Motore voce: Gemini 3.8 Live (unico motore vocale di UNO 3.0) ---
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-LIVE_MODEL = "gemini-3.8-live"   # -extended-thinking annuncia i tool ma non li chiama (banco 13/11/2026)
+LIVE_MODEL = "gemini-3.8-live"        # -extended-thinking annuncia i tool ma non li chiama (banco 13/11/2026)
 LIVE_THINKING = "low"                 # solo per i modelli -extended-thinking
 LIVE_VOCE = "Aoede"                   # voci di Google: Aoede, Kore, Leda, Zephyr...
 LIVE_STORIA_MESSAGGI = 12             # turni di history passati a una sessione nuova
-# Tool 'pensaci_bene' (solo Live): problemi difficili a un modello che ragiona.
-# Tetti giornalieri contati su file in DATA_DIR/pensaci_bene.json.
+# Tool 'pensaci_bene': delegazione automatica a DeepSeek 4.1 Flash (thinking) con fallback Hydrogen.
 PENSA_MODEL = "gemini-4-hydrogen"
 PENSA_LIVELLO = "medium"              # low, medium, high, xhigh
-PENSA_MAX_GIORNO = 20                 # chiamate a Hydrogen al giorno (piano gratuito)
-PENSA_DEEPSEEK_MAX_GIORNO = 20        # ripiego su DeepSeek col ragionamento, a credito
+PENSA_MAX_GIORNO = 20                 # chiamate a Hydrogen al giorno (fallback gratuito)
+PENSA_DEEPSEEK_MAX_GIORNO = 40        # chiamate giornaliere a DeepSeek col ragionamento
 
 LLM_TEMPERATURE = 0.3                 # a 0,7 inventava orari di treni e chimica; a 0,3 no, e il tono regge (banco 27/10/2026)
 LLM_TOP_P = 0.85
@@ -93,12 +65,11 @@ TTS_MIN_SENTENCE_CHARS = 15
 TTS_FIRST_SOFT_BREAK_CHARS = 50          # 80 -> 50 il 27/10/2026: prima frase ~0,1 s prima, taglio quasi sempre sui due punti
 TTS_MIN_CHUNK_CHARS = 60
 
-# --- Audio: VAD (locale) + Whisper (STT via Groq) ---
+# --- Audio: VAD (locale) ---
 SAMPLE_RATE = 16000
 VAD_SILENCE_DURATION = 0.30               # silenzio che chiude la frase: piu' basso = risposta prima, ma rischio di tagliare le pause
 VAD_CONFIDENCE_THRESHOLD = 0.5
 RECORD_MAX_WAIT_SECONDS = 12          # tetto massimo alla durata di una registrazione
-GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"   # modello STT usato via Groq
 
 # --- Audio: Edge TTS (voci neural it-IT) + DSP voce sintetica ---
 # Voce stile PDA di Subnautica: Isabella appena abbassata (~211 Hz; la PDA sta a
@@ -144,18 +115,14 @@ MEMORIA_MAX_FATTI = 80
 APPRENDI_DOPO_SECONDI = 90
 APPRENDI_MIN_CARATTERI = 40           # sotto questa quantita' di parlato di Giacomo, niente revisione
 APPRENDI_MAX_NUOVI = 4                # fatti nuovi al massimo per revisione (stile per primi)
-APPRENDI_MODEL = GROQ_MODEL
+APPRENDI_MODEL = DEEPSEEK_MODEL
 
 PROMEMORIA_POLL_SECONDS = 10          # ogni quanto controllare se un processo e' terminato
 PC_VOLUME_STEP = 5                    # pressioni del tasto volume per comando (~2% l'una)
 
-# Vision per il tool 'pc' (schermo). Verificato con un'immagine reale il
-# 14/09/2026: qwen/qwen3.8-27b (Groq, reasoning_format hidden) ~0,3 s;
-# deepseek-flash ~0,8 s; qwen3.6-27b vede ma oscilla 1-5 s. deepseek-v4-pro,
-# gpt-oss e compound NON vedono. Su qwen3.8 non passare reasoning_effort
-# "none": misurato 15-18 s.
-VISION_PROVIDER = "groq"              # "groq" | "deepseek"
-VISION_MODEL = "qwen/qwen3.8-27b"
+# Vision per il tool 'pc' (schermo): usa DeepSeek 4.1 Flash (~0,8 s).
+VISION_PROVIDER = "deepseek"
+VISION_MODEL = DEEPSEEK_MODEL
 VISION_MAX_WIDTH = 1280               # screenshot ridimensionato: meno token, meno latenza
 
 APP_ALIASES = {                       # nomi parlati -> eseguibile, per il tool di apertura app
@@ -174,15 +141,6 @@ CONFERMA_VALIDA_SECONDI = 120         # un'operazione in attesa scade dopo quest
 PYTHON_TIMEOUT = 60                   # secondi massimi per uno script
 PYTHON_VERSIONE = "3.12"              # gli script girano in un ambiente temporaneo di uv
 PYTHON_LIBRERIE_BASE = ["numpy", "matplotlib"]
-
-# --- Server per i widget di telefono/tablet (via Tailscale, vedi uno/server.py) ---
-# Ascolta su tutte le interfacce: da fuori casa lo si raggiunge via Tailscale
-# (marypoppins.tail8e40cc.ts.net:8765). Ogni richiesta deve portare il token
-# (in .env e nell'app); senza token il server non parte: esporrebbe tool e terminale.
-SERVER_HOST = "0.0.0.0"
-SERVER_PORT = 8765
-SERVER_TOKEN = os.getenv("UNO_SERVER_TOKEN")
-SERVER_MAX_BYTES = 10 * 1024 * 1024   # tetto al corpo di una richiesta (~10 min di opus)
 
 # --- Hotkey e UI ---
 HOTKEY_PRIMARY = '<ctrl>+<alt>+<space>'

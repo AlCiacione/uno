@@ -60,8 +60,8 @@ def pensaci_bene(domanda):
     domanda = (domanda or "").strip()
     if not domanda:
         return "Errore: manca la domanda."
-    tentativi = [("hydrogen", config.GEMINI_API_KEY, config.PENSA_MAX_GIORNO, _hydrogen),
-                 ("deepseek", config.DEEPSEEK_API_KEY, config.PENSA_DEEPSEEK_MAX_GIORNO, _deepseek)]
+    tentativi = [("deepseek", config.DEEPSEEK_API_KEY, config.PENSA_DEEPSEEK_MAX_GIORNO, _deepseek),
+                 ("hydrogen", config.GEMINI_API_KEY, config.PENSA_MAX_GIORNO, _hydrogen)]
     for nome, chiave, tetto, fn in tentativi:
         # Il contatore scatta solo se si tenta davvero: DeepSeek non spende se Hydrogen risponde.
         if not chiave or not _conta(nome, tetto):

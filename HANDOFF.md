@@ -1,7 +1,7 @@
 # HANDOFF — UNO 3.0
 
 ## Overview & How It Works
-UNO è un assistente vocale personale per Windows 11 (Python 3.12 + `uv`) con doppio motore vocale (Gemini Live on-demand e pipeline classica Silero VAD / Whisper / DeepSeek / Groq / Edge TTS + DSP PDA), interfaccia a pallino Tkinter su main thread, server HTTP/NDJSON per client Android su Tailscale e tool locali sandboxati.
+UNO è un assistente vocale personale per Windows 11 (Python 3.12 + `uv`) basato su **due soli modelli**: **Gemini 3.8 Live** (voce bidirezionale on-demand e tool calling) + **DeepSeek V4.1 Flash (`deepseek-flash`, ~200 tk/s)** per delegazione automatica su problemi complessi (`pensaci_bene`), apprendimento memoria, vision schermo e futuri `reader.py`/Gatekeeper. Edge TTS + DSP PDA resta per gli annunci proattivi a 0 token e WYHIWR. Interfaccia a pallino Tkinter su main thread e tool locali sandboxati (la parte Android / `server.py` è stata rimossa per essere rifatta da zero in seguito).
 
 Il piano di evoluzione **UNO 3.0** (`docs/uno_3_0/piano_tecnico_modulare.md`) prevede una riscrittura incrementale del solo core orchestratore (`main.py`, `core/state.py` + `events.py`, `policy.py`, `security.py`, `orchestrator.py`), mantenendo ed evolvendo per fasi i moduli foglia.
 
@@ -23,7 +23,11 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
   - `uno/core/policy.py`: implementati `PolicyEngine` (DND fullscreen/mic/muted/fase, cooldown 30 min su `PROACTIVE_INFO`, coda differita con dedup + TTL + finestra stabile 3s, Gatekeeper `NO_OP` con cap giornaliero persistito).
   - `uno/core/orchestrator.py` e `uno/main.py`: `Orchestrator` su thread `uno-core`, Live on-demand (rimosso `live.prepara()` dall'avvio; aggiunto `chiudi()` e `chiudi_se_inattivo()` in `uno/llm/live.py`), `stop_audio_stream()` in `uno/audio/vad.py`, `ferma()` e `AgentPhase` in `uno/server.py`, `promemoria` su `EventBus` in `uno/tools/tools.py`, shutdown pulito via `request_quit()` + watchdog 3s in `uno/ui/status_ui.py`.
   - `uno/core/test_orchestrator.py`: nuova suite offline completa.
-- Tutti gli 8 test offline verdi (`ok`, exit code 0): `uno.test_core`, `uno.tools.test_tools`, `uno.tools.test_file_e_python`, `uno.llm.test_groq_client`, `uno.llm.test_apprendimento`, `uno.llm.test_live`, `uno.core.test_security`, `uno.core.test_orchestrator`.
+  - **Pulizia Live-only + DeepSeek 4.1 Flash + rimozione Android completata:**
+    - Rimossi `uno/audio/whisper.py`, `uno/llm/groq_client.py`, `uno/llm/test_groq_client.py`, `uno/banco_prompt.py`, `android/` e `uno/server.py`.
+    - Creato `uno/tools/dispatcher.py` (`esegui_tool`, `ATTESA`, `GIORNI`).
+    - `uno/providers.py` non richiede più `GROQ_API_KEY`; `uno/llm/pensa.py` usa `deepseek-flash` (thinking) come delegazione primaria per `pensaci_bene` (fallback Hydrogen); `apprendimento.py`, `pc(schermo)` e `policy.py` usano `deepseek-flash`.
+- Tutti i 7 test offline verdi (`ok`, exit code 0): `uno.test_core`, `uno.tools.test_tools`, `uno.tools.test_file_e_python`, `uno.llm.test_apprendimento`, `uno.llm.test_live`, `uno.core.test_security`, `uno.core.test_orchestrator`.
 
 ## What Worked
 - Disaccoppiare `EventBus` e `Orchestrator` su thread `uno-core` lasciando Tkinter sul main thread tramite `request_quit()` + `_tick()`.

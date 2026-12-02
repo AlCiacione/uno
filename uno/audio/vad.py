@@ -69,6 +69,20 @@ def start_audio_stream():
     _input_stream.start()
 
 
+def stop_audio_stream():
+    """Ferma e chiude l'InputStream in modo sicuro allo shutdown."""
+    global _input_stream
+    _capturing.clear()
+    stream = _input_stream
+    _input_stream = None
+    if stream is not None:
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:
+            pass
+
+
 def record_with_vad(silence_duration=config.VAD_SILENCE_DURATION,
                      max_wait_seconds=config.RECORD_MAX_WAIT_SECONDS):
     """Registra fino a 'silence_duration' di silenzio dopo l'inizio parola,

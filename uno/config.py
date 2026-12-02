@@ -198,6 +198,23 @@ UI_COLOR_ERROR = "#FF0000"
 UI_SIZE = 40                          # lato della finestra del pallino, in pixel
 UI_PULSE_GAIN = 8.0                   # quanto il pallino si gonfia col volume (regola a occhio)
 
+# --- UNO 3.0: Core asyncio, Daemon Watchers e Policy DND (Fase 1) ---
+LIVE_IDLE_CLOSE_SECONDS = 180         # chiude la sessione Gemini Live dopo N secondi di inattivita'
+CONTEXT_POLL_SECONDS = 1.5            # polling locale finestra attiva / fullscreen / mic / risorse
+NOTIFICATIONS_POLL_SECONDS = 3.0      # polling fallback notifiche Windows (se whitelist non vuota)
+# App consentite per gli annunci notifiche (match case-insensitive); [] = disattivo di default.
+# Esempi: ["WhatsApp", "Telegram", "Outlook", "Thunderbird", "Discord"]
+NOTIFICATIONS_WHITELIST = []
+# Cartelle osservate per file completati; [] = disattivo di default. Esempio: ["Download"]
+WATCHED_DIRS = []
+PROACTIVE_COOLDOWN_SECONDS = 1800     # 30 min tra annunci informativi / gatekeeper
+PROACTIVE_DEFER_TTL_SECONDS = 7200    # TTL max (2 ore) per annunci differiti durante DND
+DND_RELEASE_STABLE_SECONDS = 3.0      # secondi di DND libero prima di rilasciare la coda differita
+GATEKEEPER_ENABLED = False            # Gatekeeper NO_OP spento di default in Fase 1
+GATEKEEPER_MAX_PER_DAY = 12           # tetto giornaliero chiamate Gatekeeper
+GATEKEEPER_MIN_INTERVAL_SECONDS = 600 # minimo 10 min tra valutazioni Gatekeeper
+GATEKEEPER_FILE = os.path.join(DATA_DIR, "gatekeeper.json")
+
 # --- System prompt ---
 # In inglese: a parita' di contenuto costa meno token dell'italiano (va rimandato a
 # ogni richiesta). Personalita' dall'Uno di PKNA, bozza di Giacomo del 27/10/2026,

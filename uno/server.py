@@ -98,6 +98,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(409, "Uno sta gia' rispondendo")
             return
         try:
+            state.phase = state.AgentPhase.THINKING
             state.stop_event.clear()
             tts.drain_pending()  # azzera anche l'aggancio alla voce SAPI del turno prima
             state.timing.clear()
@@ -109,6 +110,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             logger.info("[WEB] client disconnesso: turno interrotto")
         finally:
+            state.phase = state.AgentPhase.IDLE
             state.set_status(config.UI_COLOR_IDLE)
             state.processing_lock.release()
             # Tempi misurati dalla fine della ricezione dell'audio (la registrazione
@@ -268,8 +270,12 @@ def _livello(body, mime):
         return ""
 
 
+_httpd = None
+
+
 def avvia():
     """Avvia il server in un thread daemon; se la porta e' occupata lo segnala e basta."""
+    global _httpd
     if not config.SERVER_TOKEN:
         logger.warning("[WEB] UNO_SERVER_TOKEN mancante in .env: server per i widget non avviato")
         return
@@ -279,5 +285,19 @@ def avvia():
         logger.warning(f"[WEB] server non avviato su {config.SERVER_HOST}:{config.SERVER_PORT}: {e}")
         return
     server.daemon_threads = True
+    _httpd = server
     threading.Thread(target=server.serve_forever, daemon=True).start()
     logger.info(f"[WEB] in ascolto su http://{config.SERVER_HOST}:{config.SERVER_PORT}")
+
+
+def ferma():
+    """Arresta il server HTTP in modo pulito allo shutdown."""
+    global _httpd
+    srv = _httpd
+    _httpd = None
+    if srv is not None:
+        try:
+            srv.shutdown()
+            srv.server_close()
+        except Exception:
+            pass

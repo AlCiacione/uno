@@ -1,5 +1,6 @@
 """Overlay Tkinter dell'interfaccia: pallino di stato sempre in primo piano."""
 import os
+import threading
 import tkinter as tk
 
 from .. import config
@@ -12,8 +13,10 @@ _TTS_SCALE = 0.4          # la voce TTS ha RMS ~2-3x il microfono: stesso gain, 
 class StatusUI:
     """Pallino in alto a destra: colore = stato di Uno, raggio = volume."""
 
-    def __init__(self):
+    def __init__(self, on_quit=None):
         s = config.UI_SIZE
+        self._on_quit = on_quit
+        self._quit_requested = threading.Event()
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -46,14 +49,33 @@ class StatusUI:
         finally:
             self.menu.grab_release()
 
+    def request_quit(self):
+        """Chiamabile da qualunque thread: segnala al mainloop Tk di chiudersi."""
+        self._quit_requested.set()
+
     def _quit(self):
         """Voce di menu 'Esci'."""
+        if self._on_quit is not None:
+            try:
+                self._on_quit()
+            except Exception:
+                pass
+            # Watchdog di emergenza se un thread non si chiude entro 3s.
+            threading.Timer(3.0, os._exit, [0]).start()
+            return
         self.root.destroy()
-        os._exit(0)  # il listener degli hotkey blocca: serve l'uscita dura
+        os._exit(0)  # fallback legacy senza orchestratore
 
     def _tick(self):
         """Loop UI a ~30fps (after 33ms): aggiorna colore/raggio del pallino
         leggendo lo stato condiviso, poi si ri-schedula da solo."""
+        if self._quit_requested.is_set():
+            try:
+                self.root.quit()
+                self.root.destroy()
+            except Exception:
+                pass
+            return
         for color in state.poll_status():
             self.color = color
         if self.color == config.UI_COLOR_LISTEN:

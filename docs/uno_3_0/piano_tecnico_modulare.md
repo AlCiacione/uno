@@ -260,17 +260,18 @@ flowchart TD
     * `tainted_warning`: booleano.
 * **Esecuzione anti-parafrasi (come confermato):**
   1. Quando un tool restituisce una `PendingAction`, il dispatcher **non lascia che l'LLM riformuli la richiesta**: pubblica `WYHIWR_REQUEST` sull'EventBus e chiude il turno corrente.
-  2. **[status_ui.py](../../uno/ui/status_ui.py) (main thread):** apre un **mini-popup compatto topmost** (accanto al pallino) con il comando/percorso letterale, eventuale avviso rosso *"Dati esterni nel turno"*, barra/countdown 60s e pulsanti `[Conferma]` / `[Annulla]`.
+  2. **[status_ui.py](../../uno/ui/status_ui.py) (main thread):** apre un **mini-popup compatto topmost** (accanto al pallino) con il comando/percorso letterale, eventuale avviso rosso *"Dati esterni nel turno"*, barra/countdown 60s e pulsanti `[Conferma]` / `[Consenti sempre]` (per binari shell puliti) / `[Annulla]`.
   3. **Lettura letterale da Python via Edge TTS + PDA:** Python pronuncia direttamente `"Confermi di <literal_summary>?"` (con prefisso di avviso se `tainted`).
-  4. **Conferma dell'utente:** accettata solo se entro 60s, con verifica SHA-256 intatto, tramite **click sul popup** oppure **risposta vocale esplicita** (`_SI` senza `_NO`) nel turno utente successivo. Il modello non ha alcun modo di auto-confermare.
+  4. **Conferma dell'utente:** accettata solo se entro 60s, con verifica SHA-256 intatto, tramite **click sul popup** oppure **risposta vocale esplicita** (`_SI` senza `_NO`) nel turno utente successivo. Il modello non ha alcun modo di auto-confermare. Con `[Consenti sempre]`, il binario viene salvato in `uno/data/shell_allow.json` (gitignored, valido solo a `tainted=False` e mai sopra blacklist/Tier 2).
   5. **Compatibilità Android (`server.py`):** se la richiesta nasce da `/chiedi`, il testo letterale WYHIWR viene inviato direttamente nell'NDJSON al telefono (senza parafrasi LLM) e confermabile nel messaggio successivo.
 * Unificare anche la conferma esistente di [file_e_python.py](../../uno/tools/file_e_python.py) su questo stesso meccanismo WYHIWR.
 
 ### Step 3.3 — Terminale Controllato 3-Tier (`uno/tools/shell.py`)
 * Esecuzione **esclusivamente** con `asyncio.create_subprocess_exec(*argv)` (`shell=False` obbligatorio, mai stringhe shell, mai metacaratteri shell).
+* **`tainted` come interruttore principale:** in turni puliti (`tainted=False`), i comandi operativi reversibili in allowlist base o in `uno/data/shell_allow.json` (es. `ffmpeg`, `git add/commit/pull`, `uv`) eseguono senza popup; se `tainted=True`, **qualsiasi** mutazione scala obbligatoriamente a **WYHIWR**.
 * Classificatore in `uno/core/security.py`:
   * **Tier 0 (Read-only libero):** ispezioni preferibilmente in Python (`psutil`, `socket`, `pathlib`) + allowlist stretta di binari/subcomandi (`winget search/list/show`, `git status/log/diff/branch`, `ipconfig`, `ping`, `where`, `uv pip list`, `python --version`) con validazione argomenti e rifiuto flag di scrittura/output.
-  * **Tier 1 (Mutazione con WYHIWR obbligatorio):** allowlist esplicita (`winget install/upgrade`, `uv add/sync`, `git add/commit/pull/checkout`, script in `ALLOWED_SCRIPTS_DIR`) con validazione argomenti e verifica blacklist percorsi su ogni argomento.
+  * **Tier 1 (Mutazione con WYHIWR o `shell_allow.json`):** azioni distruttive/esterne (`git push --force`, `git reset --hard`, `git clean -fd`, `winget install/upgrade`, cancellazioni) sempre in WYHIWR anche a `tainted=False`; binari operativi nuovi fuori lista propongono WYHIWR con `[Conferma]` / `[Consenti sempre]` / `[Annulla]`; qualsiasi argomento passa sempre la verifica blacklist percorsi.
   * **Tier 2 (Divieto assoluto, mai eseguibile):** `powershell`, `pwsh`, `cmd`, `bash`, `sh`, `wsl`, `mshta`, `wscript`, `cscript`, `reg`, `regedit`, `bcdedit`, `diskpart`, `format`, `net`, `sc`, `schtasks`, `certutil`, `bitsadmin`, flag `-Command`/`-EncodedCommand`/`/c`, cancellazioni ricorsive, download+esecuzione, qualsiasi argomento su percorsi in blacklist.
 
 ### Step 3.4 — Dual-LLM Lettore Isolato (`uno/llm/reader.py`)

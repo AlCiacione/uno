@@ -41,6 +41,7 @@ threading.Thread(target=_loop.run_forever, daemon=True, name="uno-live").start()
 _sessione = None   # sessione Live aperta, o None
 _apertura = None   # context manager di connect(), per chiuderla
 _turno_lock = None  # asyncio.Lock creato nel loop: un turno alla volta sulla sessione
+_ultimo_uso = 0.0  # timestamp monotono dell'ultimo utilizzo della sessione Live
 
 
 class LiveGiu(Exception):
@@ -73,13 +74,14 @@ def _config():
 
 
 async def _apri():
-    global _sessione, _apertura
+    global _sessione, _apertura, _ultimo_uso
     from google import genai
     t0 = time.perf_counter()
     # Live sta solo su v1beta: col default dell'SDK 3.x la connessione da' 404.
     client = genai.Client(api_key=config.GEMINI_API_KEY, http_options={"api_version": "v1beta"})
     _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config())
     _sessione = await _apertura.__aenter__()
+    _ultimo_uso = time.monotonic()
     turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
              for m in history.messages[1:]
              if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
@@ -118,9 +120,10 @@ async def _manda(audio16, testo):
 
 async def _turno(audio16, testo, eventi):
     """Un turno sulla sessione: eventi in coda, ('fine', (sentito, detto)) alla fine."""
-    global _turno_lock
+    global _turno_lock, _ultimo_uso
     _turno_lock = _turno_lock or asyncio.Lock()
     async with _turno_lock:
+        _ultimo_uso = time.monotonic()
         for tentativo in (1, 2):  # sessione scaduta fra un turno e l'altro: si riapre una volta
             try:
                 if _sessione is None:
@@ -323,3 +326,25 @@ def prepara():
                 except Exception as e:
                     logger.warning(f"[LIVE] apertura anticipata fallita: {e!r}")
     asyncio.run_coroutine_threadsafe(_p(), _loop)
+
+
+def chiudi(timeout=2.0):
+    """Chiude la sessione Live aperta (thread-safe, per idle timeout o shutdown)."""
+    if _sessione is None and _apertura is None:
+        return
+    try:
+        fut = asyncio.run_coroutine_threadsafe(_chiudi(), _loop)
+        fut.result(timeout=timeout)
+    except Exception:
+        pass
+
+
+def chiudi_se_inattivo(max_idle_s):
+    """Chiude la sessione Live se aperta e inattiva da almeno max_idle_s secondi."""
+    if _sessione is None or max_idle_s <= 0:
+        return False
+    if (time.monotonic() - _ultimo_uso) >= max_idle_s:
+        logger.info(f"[LIVE] chiusura automatica dopo {max_idle_s}s di inattivita'")
+        chiudi()
+        return True
+    return False

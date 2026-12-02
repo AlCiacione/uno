@@ -259,8 +259,18 @@ def open_url(url):
 # --- Promemoria: timer e fine processo ------------------------------------
 # ponytail: promemoria solo in memoria, persi al riavvio; persistenza su file se servira'
 def _avvisa(frase):
-    """Suona un earcon e legge 'frase' ad alta voce; usata dal thread/timer di promemoria."""
+    """Pubblica un annuncio proattivo sul bus (se attivo) o ripiega su earcon + TTS."""
     try:
+        bus = state.event_bus
+        if bus is not None:
+            from ..core.events import Priority
+            if bus.emit_threadsafe(
+                Priority.PROACTIVE_URGENT,
+                "proactive_notice",
+                {"text": frase, "key": f"promemoria:{frase[:40]}"},
+                source="promemoria",
+            ):
+                return
         from ..audio import earcon, tts
         earcon.play("promemoria")
         tts.say(frase)

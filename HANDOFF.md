@@ -8,8 +8,9 @@ Il piano di evoluzione **UNO 3.0** (`docs/uno_3_0/piano_tecnico_modulare.md`) pr
 ## Goal
 Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
 - **Fase 0** (completata, commit `4bb380c`): hardening sicurezza immediato e pulizia tool legacy.
-- **Fase 1** (completata): core `asyncio` su thread dedicato (`uno-core`), `EventBus`, `Orchestrator`, Live on-demand, shutdown pulito, `context_watcher`, `notifications`, `file_watcher`, `Policy Engine` (DND + cooldown + Gatekeeper `NO_OP` spento di default) e annunci proattivi Edge+PDA.
-- **Fasi 2–4**: WebRTC AEC + wake-word ONNX + barge-in (Fase 2); dispatcher unico + WYHIWR (`tainted` come interruttore + `[Consenti sempre]`) + shell 3-Tier + `reader.py` + worker asincrono (Fase 3); UI Automation COM e browser CDP isolato (Fase 4).
+- **Fase 1** (completata, commit `ade5edd`): core `asyncio` su thread dedicato (`uno-core`), `EventBus`, `Orchestrator`, Live on-demand, shutdown pulito, `context_watcher`, `notifications`, `file_watcher`, `Policy Engine` e annunci proattivi Edge+PDA.
+- **Fase 2** (completata): WebRTC AEC 10 ms (`livekit`), callback ring-buffer TTS, Wake-word ONNX (`Hey Jarvis`), barge-in post-AEC con pre-buffer 300 ms e streaming audio reale su `gemini-3.8-live`.
+- **Fasi 3–4**: dispatcher unico + WYHIWR (`tainted` come interruttore + `[Consenti sempre]`) + shell 3-Tier + `reader.py` + worker asincrono (Fase 3); UI Automation COM e browser CDP isolato (Fase 4).
 
 ## Current Progress
 - Branch attivo: `uno-3.0`.
@@ -24,11 +25,16 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
   - `uno/core/orchestrator.py` e `uno/main.py`: `Orchestrator` su thread `uno-core`, Live on-demand (rimosso `live.prepara()` dall'avvio; aggiunto `chiudi()` e `chiudi_se_inattivo()` in `uno/llm/live.py`), `stop_audio_stream()` in `uno/audio/vad.py`, `ferma()` e `AgentPhase` in `uno/server.py`, `promemoria` su `EventBus` in `uno/tools/tools.py`, shutdown pulito via `request_quit()` + watchdog 3s in `uno/ui/status_ui.py`.
   - `uno/core/test_orchestrator.py`: nuova suite offline completa.
   - **Pulizia Live-only + DeepSeek 4.1 Flash + rimozione Android committata (`ade5edd`)**.
-  - **Upgrade `gemini-3.8-live` (`uno/llm/live.py` + `uno/tools/tools.py`):**
-    - `session_resumption` (salvataggio `new_handle` da `session_resumption_update`, ripresa trasparente su riconnessione con fallback pulito se scaduto) + `history_config` (`initial_history_in_client_content=True`).
-    - Tool calling asincrono `NON_BLOCKING` con `asyncio.create_task`, `scheduling=FunctionResponseScheduling.WHEN_IDLE` e gestione `tool_call_cancellation`.
-    - Visione schermo diretta in Live (`invia_immagine` via `send_realtime_input(video=...)` in `pc(schermo)`, fallback DeepSeek solo se Live non attivo).
-- Tutti i 7 test offline verdi (`ok`, exit code 0): `uno.test_core`, `uno.tools.test_tools`, `uno.tools.test_file_e_python`, `uno.llm.test_apprendimento`, `uno.llm.test_live`, `uno.core.test_security`, `uno.core.test_orchestrator`.
+  - **Upgrade `gemini-3.8-live` committato (`dbddb79`)**.
+  - **Fase 2 completata e verificata:**
+    - `pyproject.toml` / `uv.lock`: aggiunto `livekit==1.3.0`.
+    - `uno/audio/aec.py` e `uno/audio/calibra_aec.py`: wrapper `livekit.rtc.AudioProcessingModule` su frame esatti da 10 ms (160 campioni @ 16 kHz), resampling `24->16 kHz` e utility di calibrazione `AEC_DELAY_OFFSET_MS`.
+    - `uno/audio/tts.py`: `OutputStream` callback-driven a 10 ms (`blocksize=240`) con `_AudioRingBuffer`, feed continuo verso `aec.feed_reverse_24k`, `drain_pending()` svuota subito il ring buffer, aggiunto `stop_worker()`.
+    - `uno/audio/wakeword.py`: `WakeWordDetector` su `onnxruntime` puro (catena 3 modelli openWakeWord, degradazione pulita se i file `.onnx` mancano, `--download` per scaricare `hey_jarvis_v0.1.onnx`).
+    - `uno/audio/vad.py`: `InputStream` 10 ms (`blocksize=160` int16), `process_input_frame` (`AEC -> prebuffer 300ms -> barge-in post-AEC -> wakeword`), e `stream_utterance_with_vad`.
+    - `uno/llm/live.py`, `uno/core/orchestrator.py`, `uno/main.py`: aggiunto `avvia_stream(chunk_queue)` per inviare l'audio a `3.8-live` in tempo reale mentre l'utente parla, gestione `wakeword_triggered` (pre-warm Live) e `barge_in` (interruzione + riavvio col pre-buffer).
+    - `uno/audio/test_aec_pipeline.py`: suite offline per AEC, ring-buffer, wake-word, barge-in, streaming VAD e Orchestrator.
+- Tutti gli 8 test offline verdi (`ok`, exit code 0): `uno.test_core`, `uno.tools.test_tools`, `uno.tools.test_file_e_python`, `uno.llm.test_apprendimento`, `uno.llm.test_live`, `uno.core.test_security`, `uno.core.test_orchestrator`, `uno.audio.test_aec_pipeline`.
 
 ## What Worked
 - Disaccoppiare `EventBus` e `Orchestrator` su thread `uno-core` lasciando Tkinter sul main thread tramite `request_quit()` + `_tick()`.
@@ -38,7 +44,9 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
 - Nessun blocco nella Fase 1; resta da fare il test reale su Windows (avvio completo `uv run python -m uno.main` con fullscreen, timer e app Android).
 
 ## Next Steps
-1. Committare la Fase 1 su `uno-3.0` (e opzionalmente fare un quick smoke-test reale di `uno.main` su Windows).
-2. Passare alla **Fase 2** di `docs/uno_3_0/piano_tecnico_modulare.md`:
-   - Pipeline audio 10 ms + WebRTC AEC (`livekit.rtc.AudioProcessingModule` in `uno/audio/aec.py`, `tts.py` callback ring-buffer, `vad.py`, `calibra_aec.py`).
-   - Wake-word locale ONNX (`Hey Jarvis` in `uno/audio/wakeword.py`) con pre-warm Live e barge-in post-AEC.
+1. Test reale su Windows della Fase 2 (senza cuffie):
+   - `uv run python -m uno.audio.wakeword --download`
+   - `uv run python -m uno.audio.calibra_aec`
+   - `uv run python -m uno.main`
+2. Passare alla **Fase 3** di `docs/uno_3_0/piano_tecnico_modulare.md`:
+   - Taint tracking completo e anti-esfiltrazione, mini-popup WYHIWR (`[Conferma]` / `[Consenti sempre]` / `[Annulla]`), terminale `shell.py` 3-Tier (`shell=False`), Dual-LLM `reader.py` (`tools=[]`) e `worker.py` asincrono.

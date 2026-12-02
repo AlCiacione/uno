@@ -173,6 +173,20 @@ GATEKEEPER_MAX_PER_DAY = 12           # tetto giornaliero chiamate Gatekeeper
 GATEKEEPER_MIN_INTERVAL_SECONDS = 600 # minimo 10 min tra valutazioni Gatekeeper
 GATEKEEPER_FILE = os.path.join(DATA_DIR, "gatekeeper.json")
 
+# --- UNO 3.0: Voce Continua, AEC, Wake-Word, Barge-In e Streaming Live (Fase 2) ---
+AEC_ENABLED = True
+AEC_DELAY_OFFSET_MS = 0
+WAKEWORD_ENABLED = True
+WAKEWORD_MODELS_DIR = os.path.join(BASE_DIR, "audio", "models")
+WAKEWORD_MODEL_PATH = os.path.join(WAKEWORD_MODELS_DIR, "hey_jarvis_v0.1.onnx")
+WAKEWORD_THRESHOLD = 0.5
+WAKEWORD_COOLDOWN_SECONDS = 2.0
+BARGE_IN_ENABLED = True
+BARGE_IN_VAD_THRESHOLD = 0.75
+BARGE_IN_MIN_FRAMES = 4
+BARGE_IN_PREBUFFER_MS = 300
+LIVE_STREAMING_AUDIO = True
+
 # --- System prompt ---
 # In inglese: a parita' di contenuto costa meno token dell'italiano (va rimandato a
 # ogni richiesta). Personalita' dall'Uno di PKNA, bozza di Giacomo del 27/10/2026,

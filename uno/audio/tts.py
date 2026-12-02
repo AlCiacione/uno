@@ -19,6 +19,7 @@ import sounddevice as sd
 from .. import config
 from ..core import state
 from ..logging_setup import logger
+from .aec import aec
 from .pcm import to_pcm16
 
 # --- Event loop dedicato per le chiamate async a Edge --------------------
@@ -349,6 +350,7 @@ def drain_pending():
     global _fallback_warned, _sapi_latched
     _sapi_latched = False
     _fallback_warned = False
+    _ring_buffer.clear()
     while True:
         try:
             _text, fut, done = state.tts_queue.get_nowait()
@@ -360,52 +362,146 @@ def drain_pending():
             done.set()
 
 
+class _AudioRingBuffer:
+    """Ring buffer thread-safe int16 per callback audio 10 ms @ 24 kHz."""
+
+    def __init__(self, capacity: int = config.EDGE_SAMPLE_RATE * 4):
+        self._buf = np.zeros(capacity, dtype=np.int16)
+        self._cap = capacity
+        self._r = 0
+        self._w = 0
+        self._size = 0
+        self._lock = threading.Lock()
+
+    def available(self) -> int:
+        with self._lock:
+            return self._size
+
+    def free(self) -> int:
+        with self._lock:
+            return self._cap - self._size
+
+    def clear(self) -> None:
+        with self._lock:
+            self._r = 0
+            self._w = 0
+            self._size = 0
+
+    def write(self, samples: np.ndarray) -> int:
+        arr = np.asarray(samples, dtype=np.int16).reshape(-1)
+        if len(arr) == 0:
+            return 0
+        with self._lock:
+            n = min(len(arr), self._cap - self._size)
+            if n <= 0:
+                return 0
+            first = min(n, self._cap - self._w)
+            self._buf[self._w:self._w + first] = arr[:first]
+            rem = n - first
+            if rem > 0:
+                self._buf[:rem] = arr[first:first + rem]
+            self._w = (self._w + n) % self._cap
+            self._size += n
+            return n
+
+    def read(self, n: int) -> np.ndarray:
+        out = np.zeros(n, dtype=np.int16)
+        with self._lock:
+            take = min(n, self._size)
+            if take > 0:
+                first = min(take, self._cap - self._r)
+                out[:first] = self._buf[self._r:self._r + first]
+                rem = take - first
+                if rem > 0:
+                    out[first:first + rem] = self._buf[:rem]
+                self._r = (self._r + take) % self._cap
+                self._size -= take
+        return out
+
+
+_ring_buffer = _AudioRingBuffer()
+_output_stream = None
+_worker_stop = threading.Event()
+
+
+def _output_callback(outdata, frames, time_info, _status):
+    """Callback PortAudio 10 ms (240 campioni @ 24 kHz): legge ring buffer e alimenta AEC reverse."""
+    if state.muted or state.stop_event.is_set():
+        _ring_buffer.clear()
+        frame = np.zeros(frames, dtype=np.int16)
+    else:
+        frame = _ring_buffer.read(frames)
+    outdata[:, 0] = frame
+    state.tts_level = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768.0) ** 2)))
+    dac_time = getattr(time_info, "outputBufferDacTime", None)
+    aec.feed_reverse_24k(frame, dac_time=dac_time)
+
+
 # --- Worker persistente e avvio ---------------------------------------------
-def _worker(stream):
-    """Loop del thread TTS: pesca dalla coda, sintetizza/attende e scrive sullo
-    stream audio. Coda: (testo, future della sintesi, evento done);
-    (None, None, done) = flush (nessuna sintesi, solo sblocca done)."""
-    block = config.EDGE_SAMPLE_RATE // 10
-    try:
-        while True:
-            try:
-                text, fut, done = state.tts_queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            try:
-                if text is None or state.stop_event.is_set():
-                    continue
-                for chunk in (fut.blocchi if isinstance(fut, Flusso) else _blocchi(text, fut)):
-                    if state.stop_event.is_set():
-                        break
-                    state.timing.setdefault("primo_audio", time.perf_counter())
-                    if state.muted:
-                        continue
-                    # Scrittura a blocchi da 0.1 s: barge-in reattivo anche a
-                    # meta' frase (stream.write blocca tutto il buffer).
-                    for i in range(0, len(chunk), block):
-                        if state.stop_event.is_set() or state.muted:
-                            break
-                        b = chunk[i:i + block]
-                        state.tts_level = float(np.sqrt(np.mean((b.astype(np.float32) / 32768.0) ** 2)))
-                        stream.write(b)
-            except Exception as e:
-                logger.error(f"Errore TTS: {e}")
-            finally:
-                if fut is not None:
-                    fut.cancel()  # no-op se gia' conclusa
-                state.tts_level = 0.0
-                if done is not None:
-                    done.set()
-    finally:
+def _worker():
+    """Loop del thread TTS: pesca dalla coda, sintetizza e alimenta il ring buffer 10 ms."""
+    while not _worker_stop.is_set():
         try:
-            stream.close()
-        except Exception:
-            pass
+            text, fut, done = state.tts_queue.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        try:
+            if text is None or state.stop_event.is_set():
+                continue
+            for chunk in (fut.blocchi if isinstance(fut, Flusso) else _blocchi(text, fut)):
+                if state.stop_event.is_set() or _worker_stop.is_set():
+                    break
+                state.timing.setdefault("primo_audio", time.perf_counter())
+                if state.muted:
+                    continue
+                pos = 0
+                arr = np.asarray(chunk, dtype=np.int16).reshape(-1)
+                while pos < len(arr) and not state.stop_event.is_set() and not state.muted and not _worker_stop.is_set():
+                    written = _ring_buffer.write(arr[pos:])
+                    if written == 0:
+                        time.sleep(0.01)
+                    else:
+                        pos += written
+            # Attendi fine playback residuo (se non interrotto) cosi' flush/done rispetta la coda.
+            while _ring_buffer.available() > 0 and not state.stop_event.is_set() and not state.muted and not _worker_stop.is_set():
+                time.sleep(0.01)
+        except Exception as e:
+            logger.error(f"Errore TTS: {e}")
+        finally:
+            if fut is not None:
+                fut.cancel()
+            state.tts_level = 0.0
+            if done is not None:
+                done.set()
 
 
 def start_worker():
-    """Apre lo stream di uscita e avvia il worker TTS persistente (una volta, da main())."""
-    stream = sd.OutputStream(samplerate=config.EDGE_SAMPLE_RATE, channels=1, dtype='int16')
-    stream.start()  # fallisce subito, invece di appendere ogni ciclo, se manca l'audio
-    threading.Thread(target=_worker, args=(stream,), daemon=True).start()
+    """Apre lo stream di uscita callback-driven (10 ms @ 24 kHz) e avvia il worker TTS."""
+    global _output_stream
+    if _output_stream is not None:
+        return
+    _worker_stop.clear()
+    _output_stream = sd.OutputStream(
+        samplerate=config.EDGE_SAMPLE_RATE,
+        channels=1,
+        dtype="int16",
+        blocksize=240,
+        callback=_output_callback,
+    )
+    _output_stream.start()
+    threading.Thread(target=_worker, daemon=True, name="uno-tts").start()
+
+
+def stop_worker():
+    """Chiude pulitamente lo stream di uscita e ferma il worker TTS."""
+    global _output_stream
+    _worker_stop.set()
+    _ring_buffer.clear()
+    stream = _output_stream
+    _output_stream = None
+    if stream is not None:
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:
+            pass

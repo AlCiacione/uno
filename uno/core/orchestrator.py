@@ -1,5 +1,6 @@
 """Orchestratore asyncio centrale di UNO 3.0 (thread uno-core)."""
 import asyncio
+import queue
 import threading
 import time
 
@@ -30,8 +31,8 @@ def _log_latency():
     )
 
 
-def run_interaction_cycle(bip: bool = True) -> bool:
-    """earcon -> ascolto (VAD) -> Gemini 3.8 Live (voce e tool calling)."""
+def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
+    """earcon -> ascolto (VAD streaming o blocco) -> Gemini 3.8 Live."""
     state.stop_event.clear()
     tts.drain_pending()
 
@@ -40,11 +41,46 @@ def run_interaction_cycle(bip: bool = True) -> bool:
         speech_enqueued = False
         try:
             state.phase = state.AgentPhase.LISTENING
-            if bip:
+            if bip and prebuffer is None:
                 earcon.play("ascolto")
             state.set_status(config.UI_COLOR_LISTEN)
             if live.disponibile():
                 live.prepara()  # pre-warm on-demand mentre l'utente parla
+
+            if config.LIVE_STREAMING_AUDIO and live.disponibile():
+                chunk_q: queue.Queue = queue.Queue()
+                spoke_flag = {"ok": False}
+
+                def _produce_audio():
+                    try:
+                        spoke_flag["ok"] = vad.stream_utterance_with_vad(
+                            on_chunk=chunk_q.put,
+                            prebuffer=prebuffer,
+                        )
+                    finally:
+                        chunk_q.put(None)
+
+                prod = threading.Thread(target=_produce_audio, daemon=True, name="uno-vad-stream")
+                prod.start()
+                try:
+                    eventi = live.avvia_stream(chunk_q)
+                    state.timing["fine_parlato"] = state.timing["stt"] = state.timing["primo_chunk_llm"] = time.perf_counter()
+                    state.phase = state.AgentPhase.SPEAKING
+                    state.set_status(config.UI_COLOR_SPEAK)
+                    state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
+                    speech_enqueued = True
+                    prod.join(timeout=1.0)
+                    return True
+                except live.LiveGiu as e:
+                    prod.join(timeout=1.0)
+                    if not spoke_flag["ok"] or state.stop_event.is_set():
+                        return False
+                    logger.warning(f"[LIVE] turno stream fallito: {e}")
+                    state.set_status(config.UI_COLOR_ERROR)
+                    tts.say("Live non risponde, riprova tra un attimo.")
+                    speech_enqueued = True
+                    return True
+
             audio_array = vad.record_with_vad()
             state.timing["fine_parlato"] = time.perf_counter()
 
@@ -161,10 +197,11 @@ class Orchestrator:
     def _thread_main(self) -> None:
         asyncio.run(self._run())
 
-    def _conversa_loop(self, gen: int) -> None:
-        zitto_da, bip = time.monotonic(), True
+    def _conversa_loop(self, gen: int, initial_prebuffer=None) -> None:
+        zitto_da, bip, prebuf = time.monotonic(), True, initial_prebuffer
         while self._conversazione.is_set() and gen == self._generazione:
-            bip = run_interaction_cycle(bip)
+            bip = run_interaction_cycle(bip, prebuffer=prebuf)
+            prebuf = None
             if bip:
                 zitto_da = time.monotonic()
             elif (time.monotonic() - zitto_da) > config.CONVERSAZIONE_SILENZIO and gen == self._generazione:
@@ -172,6 +209,16 @@ class Orchestrator:
                 earcon.play("barge")
                 state.phase = state.AgentPhase.IDLE
                 state.set_status(config.UI_COLOR_IDLE)
+
+    def _start_conversa(self, prebuffer=None) -> None:
+        self._generazione += 1
+        self._conversazione.set()
+        threading.Thread(
+            target=self._conversa_loop,
+            args=(self._generazione, prebuffer),
+            daemon=True,
+            name="uno-conversa",
+        ).start()
 
     def _handle_hotkey_toggle(self) -> None:
         if self._conversazione.is_set():
@@ -182,14 +229,20 @@ class Orchestrator:
             state.phase = state.AgentPhase.IDLE
             state.set_status(config.UI_COLOR_IDLE)
         else:
-            self._generazione += 1
-            self._conversazione.set()
-            threading.Thread(
-                target=self._conversa_loop,
-                args=(self._generazione,),
-                daemon=True,
-                name="uno-conversa",
-            ).start()
+            self._start_conversa()
+
+    def _handle_wakeword(self) -> None:
+        if live.disponibile():
+            live.prepara()  # pre-warm Live mentre l'utente pronuncia il comando
+        if not self._conversazione.is_set():
+            self._start_conversa()
+
+    def _handle_barge_in(self, ev: Event) -> None:
+        prebuf = (ev.payload or {}).get("prebuffer")
+        self._conversazione.clear()
+        state.stop_event.set()
+        tts.drain_pending()
+        self._start_conversa(prebuffer=prebuf)
 
     def _try_speak_proactive(self, text: str, priority: int) -> bool:
         if not state.processing_lock.acquire(blocking=False):
@@ -275,6 +328,10 @@ class Orchestrator:
                     break
                 if ev.kind == "hotkey_toggle":
                     self._handle_hotkey_toggle()
+                elif ev.kind == "wakeword_triggered":
+                    self._handle_wakeword()
+                elif ev.kind == "barge_in":
+                    self._handle_barge_in(ev)
                 elif ev.kind == "proactive_notice":
                     await self._handle_proactive(ev)
         finally:

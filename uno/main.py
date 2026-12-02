@@ -50,6 +50,7 @@ def main():
     orch.add_shutdown_hook(listener.stop)
     orch.add_shutdown_hook(live.chiudi)
     orch.add_shutdown_hook(vad.stop_audio_stream)
+    orch.add_shutdown_hook(tts.stop_worker)
     orch.add_shutdown_hook(tts.drain_pending)
     orch.add_shutdown_hook(ui_app.request_quit)
 

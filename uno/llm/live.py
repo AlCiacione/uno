@@ -232,6 +232,130 @@ async def _turno(audio16, testo, eventi):
         eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
 
 
+async def _turno_stream(chunk_queue, eventi):
+    """Turno in streaming reale: invia i chunk PCM da chunk_queue mentre Live gia' riceve."""
+    global _turno_lock, _ultimo_uso
+    _turno_lock = _turno_lock or asyncio.Lock()
+    async with _turno_lock:
+        _ultimo_uso = time.monotonic()
+        for tentativo in (1, 2):
+            try:
+                if _sessione is None:
+                    await _apri()
+                ora = datetime.now()
+                quando = f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
+                await _sessione.send_client_content(
+                    turns=[{"role": "user", "parts": [{"text": quando}]}],
+                    turn_complete=False,
+                )
+                await _sessione.send_realtime_input(activity_start={})
+                break
+            except Exception:
+                await _chiudi()
+                if tentativo == 2:
+                    raise
+
+        from google.genai import types
+        fx, sentito, detto, attesi, parlato = tts._EffettoVoce(), [], [], 1, False
+        pending_tools: dict[str, asyncio.Task] = {}
+
+        async def _invia_stream():
+            while not state.stop_event.is_set():
+                try:
+                    chunk = await asyncio.to_thread(chunk_queue.get, True, 0.05)
+                except queue.Empty:
+                    continue
+                if chunk is None:
+                    break
+                pcm = np.asarray(chunk, dtype=np.int16).reshape(-1)
+                if len(pcm) > 0 and _sessione is not None:
+                    await _sessione.send_realtime_input(
+                        audio=types.Blob(data=pcm.tobytes(), mime_type="audio/pcm;rate=16000")
+                    )
+            if _sessione is not None:
+                await _sessione.send_realtime_input(activity_end={})
+
+        async def _esegui_e_rispondi(fc):
+            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+            risultato = await asyncio.to_thread(_esegui_tool, tc)
+            if _sessione is not None:
+                await _sessione.send_tool_response(
+                    function_responses=[
+                        types.FunctionResponse(
+                            id=fc.id,
+                            name=fc.name,
+                            response={"result": risultato},
+                            scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
+                        )
+                    ]
+                )
+
+        sender_task = asyncio.create_task(_invia_stream())
+        try:
+            while attesi > 0 or pending_tools:
+                async for r in _sessione.receive():
+                    if getattr(r, "session_resumption_update", None):
+                        upd = r.session_resumption_update
+                        if getattr(upd, "resumable", False) and getattr(upd, "new_handle", None):
+                            global _resume_handle
+                            _resume_handle = upd.new_handle
+                    if getattr(r, "tool_call_cancellation", None):
+                        for cid in (r.tool_call_cancellation.ids or ()):
+                            t = pending_tools.pop(cid, None)
+                            if t is not None and not t.done():
+                                t.cancel()
+                                attesi = max(0, attesi - 1)
+                    if r.tool_call:
+                        if not parlato:
+                            for fc in r.tool_call.function_calls:
+                                battuta = _battuta(fc.name)
+                                if battuta is not None:
+                                    eventi.put(("audio", fx.processa(battuta)))
+                                    parlato = True
+                                    break
+                        for fc in r.tool_call.function_calls:
+                            attesi += 1
+                            task = asyncio.create_task(_esegui_e_rispondi(fc))
+                            pending_tools[fc.id] = task
+                            task.add_done_callback(lambda _t, fid=fc.id: pending_tools.pop(fid, None))
+                        continue
+                    if r.go_away:
+                        logger.info("[LIVE] il server chiude presto la sessione: si riprendera' con session_resumption")
+                    sc = r.server_content
+                    if sc is None:
+                        continue
+                    if sc.input_transcription and sc.input_transcription.text:
+                        sentito.append(sc.input_transcription.text)
+                        state.testo_utente = "".join(sentito).strip()
+                        eventi.put(("utente", state.testo_utente))
+                    if sc.model_turn:
+                        for p in sc.model_turn.parts:
+                            if p.inline_data and p.inline_data.data:
+                                eventi.put(("audio", fx.processa(np.frombuffer(p.inline_data.data, np.int16))))
+                                parlato = True
+                    if sc.output_transcription and sc.output_transcription.text:
+                        detto.append(sc.output_transcription.text)
+                        eventi.put(("testo", sc.output_transcription.text))
+                    if sc.turn_complete:
+                        attesi = max(0, attesi - 1)
+                        break
+                else:
+                    raise ConnectionError("sessione Live chiusa a meta' turno")
+        except BaseException:
+            await _chiudi()
+            raise
+        finally:
+            if not sender_task.done():
+                sender_task.cancel()
+            await asyncio.gather(sender_task, return_exceptions=True)
+            for t in list(pending_tools.values()):
+                if not t.done():
+                    t.cancel()
+            pending_tools.clear()
+        eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
+        eventi.put(("fine", ("".join(sentito).strip(), "".join(detto).strip())))
+
+
 def _eventi(audio16, testo):
     """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
     q = queue.Queue()
@@ -287,7 +411,54 @@ def avvia(audio16=None, testo=None):
             if ev[0] == "audio":
                 return _riprendi(prima, gen)
     except Exception as e:
-        logger.warning(f"[LIVE] turno fallito prima dell'audio ({e!r}): ripiego sul motore classico")
+        logger.warning(f"[LIVE] turno fallito prima dell'audio ({e!r}): ripiego")
+        raise LiveGiu(str(e)) from e
+    if state.stop_event.is_set():
+        return iter(prima)
+    raise LiveGiu("nessun audio")
+
+
+def _eventi_stream(chunk_queue):
+    """Generatore sincrono sugli eventi del turno in streaming reale."""
+    q = queue.Queue()
+    state.turno_utente += 1
+    state.turno_tainted = False
+    fut = asyncio.run_coroutine_threadsafe(_turno_stream(chunk_queue, q), _loop)
+    limite = time.monotonic() + _ATTESA_PRIMO_AUDIO
+    try:
+        while True:
+            try:
+                tipo, dato = q.get(timeout=0.05)
+            except queue.Empty:
+                if state.stop_event.is_set():
+                    return
+                if fut.done() and q.empty():
+                    fut.result()
+                    raise ConnectionError("turno Live stream finito senza 'fine'")
+                if time.monotonic() > limite:
+                    raise TimeoutError("Live stream non risponde")
+                continue
+            if tipo == "fine":
+                _registra(*dato)
+                return
+            limite = time.monotonic() + _ATTESA_PRIMO_AUDIO
+            yield tipo, dato
+    finally:
+        if not fut.done():
+            fut.cancel()
+
+
+def avvia_stream(chunk_queue):
+    """Avvia un turno Live in streaming audio continuo da chunk_queue (int16 @ 16 kHz, None=fine)."""
+    gen = _eventi_stream(chunk_queue)
+    prima = []
+    try:
+        for ev in gen:
+            prima.append(ev)
+            if ev[0] == "audio":
+                return _riprendi(prima, gen)
+    except Exception as e:
+        logger.warning(f"[LIVE] turno stream fallito prima dell'audio ({e!r})")
         raise LiveGiu(str(e)) from e
     if state.stop_event.is_set():
         return iter(prima)

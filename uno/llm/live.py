@@ -45,6 +45,7 @@ _sessione = None   # sessione Live aperta, o None
 _apertura = None   # context manager di connect(), per chiuderla
 _turno_lock = None  # asyncio.Lock creato nel loop: un turno alla volta sulla sessione
 _ultimo_uso = 0.0  # timestamp monotono dell'ultimo utilizzo della sessione Live
+_resume_handle = None  # handle di session_resumption per riconnessioni trasparenti
 
 
 class LiveGiu(Exception):
@@ -55,11 +56,11 @@ def disponibile():
     return bool(config.GEMINI_API_KEY)
 
 
-def _config():
+def _config(resume_handle=None):
     dichiarazioni = [
-        {"name": f["name"], "description": f.get("description", ""),
+        {"name": f["name"], "description": f.get("description", ""), "behavior": "NON_BLOCKING",
          **({"parameters": f["parameters"]} if f.get("parameters", {}).get("properties") else {})}
-        for f in (t["function"] for t in TOOLS_SCHEMA)] + [pensa.DICHIARAZIONE]
+        for f in (t["function"] for t in TOOLS_SCHEMA)] + [{**pensa.DICHIARAZIONE, "behavior": "NON_BLOCKING"}]
     cfg = {"response_modalities": ["AUDIO"],
            "system_instruction": config.SYSTEM_PROMPT + memoria_prompt(),
            "tools": [{"function_declarations": dichiarazioni}],
@@ -67,30 +68,43 @@ def _config():
            "input_audio_transcription": {}, "output_audio_transcription": {},
            # Finestra scorrevole: la sessione non muore quando il contesto si riempie.
            "context_window_compression": {"sliding_window": {}},
-           # La fine della frase la decide UNO (Silero sul PC, VAD sul telefono) e l'audio
-           # arriva gia' senza il silenzio finale: col VAD di Google il turno restava
-           # appeso ad aspettare un silenzio che non arrivava. Inizio/fine li segnaliamo noi.
+           # Session resumption: mantiene stato e contesto fra riconnessioni / GoAway.
+           "session_resumption": {"handle": resume_handle} if resume_handle else {},
+           # La fine della frase la decide UNO (Silero VAD) e l'audio arriva senza silenzio finale.
            "realtime_input_config": {"automatic_activity_detection": {"disabled": True}}}
+    if not resume_handle:
+        cfg["history_config"] = {"initial_history_in_client_content": True}
     if "extended-thinking" in config.LIVE_MODEL:
         cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
     return cfg
 
 
 async def _apri():
-    global _sessione, _apertura, _ultimo_uso
+    global _sessione, _apertura, _ultimo_uso, _resume_handle
     from google import genai
     t0 = time.perf_counter()
     # Live sta solo su v1beta: col default dell'SDK 3.x la connessione da' 404.
     client = genai.Client(api_key=config.GEMINI_API_KEY, http_options={"api_version": "v1beta"})
-    _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config())
-    _sessione = await _apertura.__aenter__()
+    resuming = bool(_resume_handle)
+    try:
+        _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config(_resume_handle))
+        _sessione = await _apertura.__aenter__()
+    except Exception:
+        if not resuming:
+            raise
+        logger.info("[LIVE] handle session_resumption scaduto: apro sessione nuova")
+        _resume_handle = None
+        resuming = False
+        _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config(None))
+        _sessione = await _apertura.__aenter__()
     _ultimo_uso = time.monotonic()
-    turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
-             for m in history.messages[1:]
-             if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
-    if turni[-config.LIVE_STORIA_MESSAGGI:]:
-        await _sessione.send_client_content(turns=turni[-config.LIVE_STORIA_MESSAGGI:], turn_complete=False)
-    logger.info(f"[LIVE] sessione aperta in {time.perf_counter() - t0:.2f}s ({config.LIVE_MODEL})")
+    if not resuming:
+        turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+                 for m in history.messages[1:]
+                 if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
+        if turni[-config.LIVE_STORIA_MESSAGGI:]:
+            await _sessione.send_client_content(turns=turni[-config.LIVE_STORIA_MESSAGGI:], turn_complete=False)
+    logger.info(f"[LIVE] sessione {'ripresa' if resuming else 'aperta'} in {time.perf_counter() - t0:.2f}s ({config.LIVE_MODEL})")
 
 
 async def _chiudi():
@@ -139,9 +153,37 @@ async def _turno(audio16, testo, eventi):
                     raise
         from google.genai import types
         fx, sentito, detto, attesi, parlato = tts._EffettoVoce(), [], [], 1, False
+        pending_tools: dict[str, asyncio.Task] = {}
+
+        async def _esegui_e_rispondi(fc):
+            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+            risultato = await asyncio.to_thread(_esegui_tool, tc)
+            if _sessione is not None:
+                await _sessione.send_tool_response(
+                    function_responses=[
+                        types.FunctionResponse(
+                            id=fc.id,
+                            name=fc.name,
+                            response={"result": risultato},
+                            scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
+                        )
+                    ]
+                )
+
         try:
-            while attesi:  # ogni risposta a un tool apre un altro turno del modello
+            while attesi > 0 or pending_tools:
                 async for r in _sessione.receive():
+                    if getattr(r, "session_resumption_update", None):
+                        upd = r.session_resumption_update
+                        if getattr(upd, "resumable", False) and getattr(upd, "new_handle", None):
+                            global _resume_handle
+                            _resume_handle = upd.new_handle
+                    if getattr(r, "tool_call_cancellation", None):
+                        for cid in (r.tool_call_cancellation.ids or ()):
+                            t = pending_tools.pop(cid, None)
+                            if t is not None and not t.done():
+                                t.cancel()
+                                attesi = max(0, attesi - 1)
                     if r.tool_call:
                         if not parlato:  # tool lento e ancora nessuna parola: battuta d'attesa
                             for fc in r.tool_call.function_calls:
@@ -150,17 +192,14 @@ async def _turno(audio16, testo, eventi):
                                     eventi.put(("audio", fx.processa(battuta)))
                                     parlato = True
                                     break
-                        risposte = []
                         for fc in r.tool_call.function_calls:
-                            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
-                            risultato = await asyncio.to_thread(_esegui_tool, tc)
-                            risposte.append(types.FunctionResponse(id=fc.id, name=fc.name,
-                                                                   response={"result": risultato}))
-                        await _sessione.send_tool_response(function_responses=risposte)
-                        attesi += 1
+                            attesi += 1
+                            task = asyncio.create_task(_esegui_e_rispondi(fc))
+                            pending_tools[fc.id] = task
+                            task.add_done_callback(lambda _t, fid=fc.id: pending_tools.pop(fid, None))
                         continue
                     if r.go_away:
-                        logger.info("[LIVE] il server chiude presto la sessione: si riaprira' al prossimo turno")
+                        logger.info("[LIVE] il server chiude presto la sessione: si riprendera' con session_resumption")
                     sc = r.server_content
                     if sc is None:
                         continue
@@ -177,13 +216,18 @@ async def _turno(audio16, testo, eventi):
                         detto.append(sc.output_transcription.text)
                         eventi.put(("testo", sc.output_transcription.text))
                     if sc.turn_complete:
-                        attesi -= 1
+                        attesi = max(0, attesi - 1)
                         break
                 else:
                     raise ConnectionError("sessione Live chiusa a meta' turno")
         except BaseException:
             await _chiudi()  # interrotto o rotto: la prossima volta si riparte da una sessione pulita
             raise
+        finally:
+            for t in list(pending_tools.values()):
+                if not t.done():
+                    t.cancel()
+            pending_tools.clear()
         eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
         eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
 
@@ -351,3 +395,30 @@ def chiudi_se_inattivo(max_idle_s):
         chiudi()
         return True
     return False
+
+
+def sessione_attiva():
+    """True se esiste una sessione Live aperta su cui inviare frame multimodali."""
+    return _sessione is not None
+
+
+def invia_immagine(jpeg_bytes, mime_type="image/jpeg", timeout=5.0):
+    """Invia un frame JPEG direttamente nella sessione Live attiva (thread-safe)."""
+    if _sessione is None or not jpeg_bytes:
+        return False
+
+    async def _send():
+        from google.genai import types
+        if _sessione is None:
+            return False
+        await _sessione.send_realtime_input(
+            video=types.Blob(data=jpeg_bytes, mime_type=mime_type)
+        )
+        return True
+
+    try:
+        fut = asyncio.run_coroutine_threadsafe(_send(), _loop)
+        return bool(fut.result(timeout=timeout))
+    except Exception as e:
+        logger.warning(f"[LIVE] invio frame immagine fallito: {e}")
+        return False

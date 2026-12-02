@@ -36,15 +36,35 @@ def demo():
             patch.object(pensa, "_deepseek", rotto), patch.object(pensa, "_hydrogen", lambda d: "da hydrogen"):
         assert pensa.pensaci_bene("q") == "da hydrogen"
 
-    # Configurazione Live: tutti i tool di UNO + pensaci_bene, ragionamento solo sui modelli che lo hanno.
-    cfg = live._config()
-    nomi = [f["name"] for f in cfg["tools"][0]["function_declarations"]]
+    # Configurazione Live: tutti i tool di UNO + pensaci_bene, NON_BLOCKING, session_resumption e history_config.
+    cfg = live._config(None)
+    decls = cfg["tools"][0]["function_declarations"]
+    nomi = [f["name"] for f in decls]
     assert "pensaci_bene" in nomi and "get_weather" in nomi and "file" in nomi, nomi
+    assert all(f.get("behavior") == "NON_BLOCKING" for f in decls), decls
+    assert cfg.get("session_resumption") == {}
+    assert cfg.get("history_config") == {"initial_history_in_client_content": True}
     assert ("thinking_config" in cfg) == ("extended-thinking" in config.LIVE_MODEL)
+
+    cfg_res = live._config("hdl-123")
+    assert cfg_res.get("session_resumption") == {"handle": "hdl-123"}
+    assert "history_config" not in cfg_res
+
     with patch.object(config, "GEMINI_API_KEY", None):
         assert not live.disponibile()
     with patch.object(config, "GEMINI_API_KEY", "x"):
         assert live.disponibile()
+
+    # Schermo diretto in Live: invia JPEG senza chiamare DeepSeek e imposta turno_tainted.
+    from uno.core import state
+    from uno.tools import tools
+    inviati = []
+    state.turno_tainted = False
+    with patch.object(tools, "_cattura_schermo", lambda: b"jpeg-bytes"), \
+            patch.object(live, "sessione_attiva", lambda: True), \
+            patch.object(live, "invia_immagine", lambda data: inviati.append(data) or True):
+        ris = tools._schermo("che c'è?")
+    assert inviati == [b"jpeg-bytes"] and state.turno_tainted is True and "LIVE" in ris
     print("ok")
 
 

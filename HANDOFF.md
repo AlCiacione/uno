@@ -23,10 +23,11 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
   - `uno/core/policy.py`: implementati `PolicyEngine` (DND fullscreen/mic/muted/fase, cooldown 30 min su `PROACTIVE_INFO`, coda differita con dedup + TTL + finestra stabile 3s, Gatekeeper `NO_OP` con cap giornaliero persistito).
   - `uno/core/orchestrator.py` e `uno/main.py`: `Orchestrator` su thread `uno-core`, Live on-demand (rimosso `live.prepara()` dall'avvio; aggiunto `chiudi()` e `chiudi_se_inattivo()` in `uno/llm/live.py`), `stop_audio_stream()` in `uno/audio/vad.py`, `ferma()` e `AgentPhase` in `uno/server.py`, `promemoria` su `EventBus` in `uno/tools/tools.py`, shutdown pulito via `request_quit()` + watchdog 3s in `uno/ui/status_ui.py`.
   - `uno/core/test_orchestrator.py`: nuova suite offline completa.
-  - **Pulizia Live-only + DeepSeek 4.1 Flash + rimozione Android completata:**
-    - Rimossi `uno/audio/whisper.py`, `uno/llm/groq_client.py`, `uno/llm/test_groq_client.py`, `uno/banco_prompt.py`, `android/` e `uno/server.py`.
-    - Creato `uno/tools/dispatcher.py` (`esegui_tool`, `ATTESA`, `GIORNI`).
-    - `uno/providers.py` non richiede più `GROQ_API_KEY`; `uno/llm/pensa.py` usa `deepseek-flash` (thinking) come delegazione primaria per `pensaci_bene` (fallback Hydrogen); `apprendimento.py`, `pc(schermo)` e `policy.py` usano `deepseek-flash`.
+  - **Pulizia Live-only + DeepSeek 4.1 Flash + rimozione Android committata (`ade5edd`)**.
+  - **Upgrade `gemini-3.8-live` (`uno/llm/live.py` + `uno/tools/tools.py`):**
+    - `session_resumption` (salvataggio `new_handle` da `session_resumption_update`, ripresa trasparente su riconnessione con fallback pulito se scaduto) + `history_config` (`initial_history_in_client_content=True`).
+    - Tool calling asincrono `NON_BLOCKING` con `asyncio.create_task`, `scheduling=FunctionResponseScheduling.WHEN_IDLE` e gestione `tool_call_cancellation`.
+    - Visione schermo diretta in Live (`invia_immagine` via `send_realtime_input(video=...)` in `pc(schermo)`, fallback DeepSeek solo se Live non attivo).
 - Tutti i 7 test offline verdi (`ok`, exit code 0): `uno.test_core`, `uno.tools.test_tools`, `uno.tools.test_file_e_python`, `uno.llm.test_apprendimento`, `uno.llm.test_live`, `uno.core.test_security`, `uno.core.test_orchestrator`.
 
 ## What Worked

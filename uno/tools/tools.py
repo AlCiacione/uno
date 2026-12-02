@@ -426,12 +426,23 @@ def _cattura_schermo():
 
 
 def _schermo(domanda):
-    """Cattura lo schermo e lo fa descrivere da un modello vision (Groq o DeepSeek);
-    la risposta e' incorniciata come dati non fidati."""
+    """Cattura lo schermo: se Gemini Live e' attivo invia il JPEG direttamente nella
+    sessione multimodale (0 hop extra); altrimenti ripiega su DeepSeek vision."""
     try:
-        data_url = "data:image/jpeg;base64," + base64.b64encode(_cattura_schermo()).decode()
+        jpeg_bytes = _cattura_schermo()
     except Exception as e:
         return f"Errore cattura schermo: {e}"
+    try:
+        from ..llm import live
+        if live.sessione_attiva() and live.invia_immagine(jpeg_bytes):
+            richiesta = domanda or "Cosa c'è sullo schermo?"
+            return _frame_untrusted(
+                "SCHERMO INVIATO A LIVE",
+                f"Screenshot attuale inviato nella sessione Live. Rispondi in base a cio' che vedi: {richiesta}",
+            )
+    except Exception:
+        pass
+    data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()
     try:
         from .. import providers
         groq = config.VISION_PROVIDER == "groq"

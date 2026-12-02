@@ -51,9 +51,14 @@ def demo():
 
     # PC: niente tasti multimediali ne' vision.
     assert pc("spegni").startswith("Errore")
+    from unittest.mock import patch
     ui, state.ui_app = state.ui_app, None
     try:
-        assert pc("appunti").startswith("Errore")
+        with patch("uno.tools.tools._leggi_appunti_win32", return_value="testo copiato"):
+            ris = pc("appunti")
+            assert "testo copiato" in ris and "NON FIDATO" in ris
+        with patch("uno.tools.tools._leggi_appunti_win32", return_value=""):
+            assert "vuoti" in pc("appunti")
     finally:
         state.ui_app = ui
     print("ok")

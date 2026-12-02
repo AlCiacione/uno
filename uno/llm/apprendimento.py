@@ -47,9 +47,12 @@ _turni = []
 _timer = None
 
 
-def registra_turno(utente, uno):
+def registra_turno(utente, uno, tainted=False):
     """Accoda un turno concluso e (ri)arma il timer: la revisione parte solo
     dopo APPRENDI_DOPO_SECONDI di silenzio, una volta per conversazione."""
+    if tainted:
+        tools_logger.debug("[APPRENDIMENTO] turno tainted ignorato")
+        return
     global _timer
     with _lock:
         _turni.append((utente, uno))

@@ -5,13 +5,34 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from . import config
+from .core.security import redact_text
+
+_SECRETS = tuple(
+    v for v in (
+        config.GROQ_API_KEY,
+        config.DEEPSEEK_API_KEY,
+        config.OPENROUTER_API_KEY,
+        config.GEMINI_API_KEY,
+        config.TAVILY_API_KEY,
+        config.WOLFRAM_APP_ID,
+        config.SERVER_TOKEN,
+    )
+    if isinstance(v, str) and v
+)
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Formatter che oscura chiavi API, token e percorsi sensibili in ogni riga di log."""
+
+    def format(self, record):
+        return redact_text(super().format(record), _SECRETS)
 
 
 def _handler(path, fmt):
     """Crea un RotatingFileHandler UTF-8 sul file dato, con il formato di riga passato."""
     h = RotatingFileHandler(path, maxBytes=config.LOG_MAX_BYTES,
                              backupCount=config.LOG_BACKUP_COUNT, encoding="utf-8")
-    h.setFormatter(logging.Formatter(fmt))
+    h.setFormatter(_RedactingFormatter(fmt))
     return h
 
 

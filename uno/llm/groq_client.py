@@ -381,7 +381,7 @@ def _finalize_reply(user_text, full_reply):
     if full_reply.strip():
         history.add_assistant(full_reply.strip())
         conv_logger.info(f"UNO: {full_reply.strip()}")
-        apprendimento.registra_turno(user_text, full_reply.strip())
+        apprendimento.registra_turno(user_text, full_reply.strip(), tainted=state.turno_tainted)
     history.trim()
 
 
@@ -400,6 +400,7 @@ def query_llm_stream(user_text, pulisci=clean_text_for_tts):
     # Per il tool 'conferma': esegue solo se l'ultimo messaggio VERO di Giacomo dice si'.
     state.turno_utente += 1
     state.testo_utente = user_text
+    state.turno_tainted = False
     conv_logger.info(f"UTENTE: {user_text} (modello={model})")
 
     detto = False  # e' gia' uscita almeno una frase in questo turno

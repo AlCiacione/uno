@@ -365,3 +365,20 @@ Quando implementeremo Fase 1 e Fase 2, troverai in [uno/config.py](../../uno/con
 * `WATCHED_DIRS`: cartelle osservate per file completati (es. `["Download"]` — default `[]`).
 * `GATEKEEPER_ENABLED = False`, `GATEKEEPER_MAX_PER_DAY = 12`.
 * `WAKEWORD_MODEL_PATH` (inizialmente `hey_jarvis_v0.1.onnx`, poi swap 1-riga col modello *"Ehi Uno"*).
+
+---
+
+## Note Operative e Accorgimenti di Implementazione
+
+* **Fase 0 (`open_app` e `python_runner.py`):**
+  * Per eseguibili preferire `subprocess.Popen([resolved], shell=False)` con validazione dell'estensione rispetto a `os.startfile` (che apre qualsiasi estensione o script associato a Windows).
+  * In `python_runner.py`, verificare che l'audit hook blocchi già anche `ctypes` e `subprocess` oltre a `socket.*` e `urllib.Request`.
+* **Fase 1 (`wpndatabase.db` e rollout):**
+  * Nel fallback notifiche su `wpndatabase.db`, copiare insieme tutti e tre i file SQLite WAL (`wpndatabase.db`, `-wal`, `-shm`) per non leggere dati stantii.
+  * A livello operativo, validare prima sul campo il core minimo (EventBus + Orchestrator + Live on-demand + DND base + shutdown pulito) prima di dedicare tempo a `notifications`, `file_watcher` e Gatekeeper.
+* **Fase 2 (WebRTC AEC su Windows):**
+  * Mettere in conto possibile clock drift/jitter tra `InputStream` e `OutputStream` PortAudio su dispositivi separati o backend MME/DirectSound (preferire WASAPI dove stabile).
+  * Tenere presente che il reverse stream del solo playback di UNO cancella la voce di UNO (ottimo per barge-in), ma non l'audio di altre app di sistema (YouTube, Spotify, giochi).
+* **Fase 3 (Anti-esfiltrazione):**
+  * Tarare il filtro deterministico su `search_web` / `leggi_pagina` su segreti `.env`, token ad alta entropia e blocchi lunghi di file locali letti nel turno, evitando il match su parole corte/comuni di `memoria.json` per prevenire falsi positivi.
+

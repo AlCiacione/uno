@@ -16,6 +16,7 @@ import uuid
 
 from .. import config
 from ..core import state
+from ..core.security import assert_path_allowed, is_path_blacklisted
 from ..logging_setup import tools_logger
 
 SANDBOX = os.path.realpath(config.SANDBOX_DIR)
@@ -91,7 +92,8 @@ def _risolvi(percorso):
         p = percorso
     else:
         p = os.path.join(SANDBOX, percorso)
-    p = os.path.realpath(p)
+    assert_path_allowed(p)
+    p = assert_path_allowed(os.path.realpath(p))
     if not _dentro(p, HOME):
         raise ValueError(f"'{percorso}' e' fuori dalle cartelle consentite")
     return p, _dentro(p, SANDBOX)
@@ -118,6 +120,7 @@ def _elimina_fuori(p):
 def _esegui(azione, p, d, contenuto):
     """Esegue un'azione gia' autorizzata. p, d: percorsi reali (d solo per sposta/copia)."""
     if azione == "leggi":
+        state.turno_tainted = True
         with open(p, encoding="utf-8", errors="replace") as f:
             testo = f.read(config.MAX_TOOL_OUTPUT_CHARS + 1)
         return testo[:config.MAX_TOOL_OUTPUT_CHARS] + ("\n[TRONCATO]" if len(testo) > config.MAX_TOOL_OUTPUT_CHARS else "")
@@ -151,7 +154,10 @@ def _esegui(azione, p, d, contenuto):
 
 def _elenca(p):
     """Contenuto di una cartella: cartelle con '/' finale, al massimo 60 voci."""
-    voci = sorted(os.scandir(p), key=lambda e: (not e.is_dir(), e.name.lower()))
+    voci = sorted(
+        (e for e in os.scandir(p) if not is_path_blacklisted(e.path)),
+        key=lambda e: (not e.is_dir(), e.name.lower()),
+    )
     nomi = [e.name + ("/" if e.is_dir() else "") for e in voci[:60]]
     return f"{_nome(p)}: " + (", ".join(nomi) or "vuota") + (f" (e altre {len(voci) - 60})" if len(voci) > 60 else "")
 
@@ -163,8 +169,12 @@ def _cerca(p, testo):
     """Nomi che contengono 'testo' sotto p: al massimo 30 risultati e 3 secondi."""
     testo, trovati, fine = testo.lower(), [], time.monotonic() + 3
     for radice, cartelle, files in os.walk(p):
-        cartelle[:] = [c for c in cartelle if c.lower() not in _SALTA]
-        trovati += [_nome(os.path.join(radice, n)) for n in cartelle + files if testo in n.lower()]
+        cartelle[:] = [
+            c for c in cartelle
+            if c.lower() not in _SALTA and not is_path_blacklisted(os.path.join(radice, c))
+        ]
+        visibili = [n for n in cartelle + files if not is_path_blacklisted(os.path.join(radice, n))]
+        trovati += [_nome(os.path.join(radice, n)) for n in visibili if testo in n.lower()]
         if len(trovati) >= 30 or time.monotonic() > fine:
             break
     return ("Trovati: " + "; ".join(trovati[:30])) if trovati else f"Nessun nome con '{testo}' in {_nome(p)}."
@@ -213,6 +223,7 @@ def _esegui_python(codice, consentiti, librerie=()):
     os.makedirs(tmp, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}  # niente ambiente di UNO come base
     env |= {"UNO_SANDBOX": SANDBOX, "UNO_CONSENTITI": os.pathsep.join(consentiti),
+            "UNO_ALLOW_NET": "0",
             "MPLBACKEND": "Agg", "MPLCONFIGDIR": os.path.join(SANDBOX, ".matplotlib"),
             "TEMP": tmp, "TMP": tmp, "PYTHONIOENCODING": "utf-8"}
     con = [a for lib in (*config.PYTHON_LIBRERIE_BASE, *librerie) for a in ("--with", lib)]
@@ -234,7 +245,10 @@ def _esegui_python(codice, consentiti, librerie=()):
                        lambda: _esegui_python(codice, consentiti + [percorso], librerie))
     vietato = re.search(r"UNO_VIETATO\|([^|]+)\|", r.stderr)
     if vietato:
-        return f"Vietato: {vietato.group(1)}. Per togliere file usa il tool 'file' con 'elimina'."
+        motivo = vietato.group(1)
+        if "eliminare" in motivo:
+            return f"Vietato: {motivo}. Per togliere file usa il tool 'file' con 'elimina'."
+        return f"Vietato: {motivo}."
     nuove = [n for n in os.listdir(SANDBOX) if n.lower().endswith(_IMMAGINI)
              and os.path.getmtime(os.path.join(SANDBOX, n)) != prima.get(n)]
     for n in nuove:

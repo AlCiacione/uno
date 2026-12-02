@@ -186,6 +186,7 @@ def _eventi(audio16, testo):
     """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
     q = queue.Queue()
     state.turno_utente += 1
+    state.turno_tainted = False
     if testo:
         state.testo_utente = testo
     fut = asyncio.run_coroutine_threadsafe(_turno(audio16, testo, q), _loop)
@@ -222,7 +223,7 @@ def _registra(sentito, detto):
     if detto:
         history.add_assistant(detto)
         conv_logger.info(f"UNO: {detto}")
-        apprendimento.registra_turno(sentito, detto)
+        apprendimento.registra_turno(sentito, detto, tainted=state.turno_tainted)
     history.trim()
 
 

@@ -17,6 +17,7 @@ tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodott
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
 turno_utente = 0                      # contatore dei messaggi di Giacomo (per il tool 'conferma')
 testo_utente = ""                     # testo dell'ultimo messaggio di Giacomo
+turno_tainted = False                 # True se il turno corrente ha letto dati esterni non fidati
 
 # --- Pub-sub verso la UI Tkinter (thread-safe) ---
 ui_app = None                         # riferimento all'app UI, None finche' non e' avviata

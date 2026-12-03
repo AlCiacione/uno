@@ -3,8 +3,12 @@ import json
 
 from .. import config
 from ..audio import earcon
+from ..core import state
 from ..logging_setup import tools_logger
+from .file_e_python import _chiedi
 from .tools import AVAILABLE_TOOLS
+
+_TAINT_GATED = {"open_url", "open_app", "python", "memoria"}
 
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 
@@ -80,7 +84,15 @@ def esegui_tool(tc):
         earcon.play("tool")
     fn = AVAILABLE_TOOLS.get(fn_name)
     try:
-        tool_result = fn(**fn_args) if fn else f"Strumento '{fn_name}' sconosciuto."
+        ha_librerie = (
+            fn_name == "python"
+            and isinstance(fn_args.get("librerie"), list)
+            and any(str(x).strip() for x in fn_args["librerie"])
+        )
+        if fn and state.turno_tainted and fn_name in _TAINT_GATED and not ha_librerie:
+            tool_result = _chiedi(f"eseguire {fn_name} ({fn_args})", lambda: fn(**fn_args))
+        else:
+            tool_result = fn(**fn_args) if fn else f"Strumento '{fn_name}' sconosciuto."
     except Exception as e:
         tool_result = f"Errore in {fn_name}: {e}"
     limite = config.LEGGI_PAGINA_MAX_CHARS + 200 if fn_name == "leggi_pagina" else config.MAX_TOOL_OUTPUT_CHARS

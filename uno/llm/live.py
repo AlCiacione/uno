@@ -1,14 +1,12 @@
-"""Motore voce Gemini Live: un solo modello ascolta l'audio e risponde a voce,
-al posto di Whisper -> DeepSeek -> Edge (config.MOTORE_VOCE).
+"""Motore voce Gemini 4 Live: un solo modello ascolta l'audio e risponde a voce.
 
 La sessione resta aperta fra un turno e l'altro (aprirla costa ~0,6-1 s) e si
 riapre da sola se cade; una sessione nuova riceve gli ultimi turni della
-history condivisa, cosi' Live e pipeline classica si passano il filo del
-discorso. Tool, memoria ed effetto PDA sono gli stessi del motore classico.
+history condivisa.
 
-Uso: avvia(audio16=...) o avvia(testo=...) -> iteratore di eventi
+Uso: avvia(audio16=...) o avvia(testo=...) o avvia_stream(chunk_queue=...) -> iteratore di eventi
   ("utente", trascrizione finora) | ("testo", pezzo detto) | ("audio", PCM int16 24 kHz con effetto)
-Solleva LiveGiu se fallisce prima del primo audio: chi chiama ripiega sul classico."""
+Solleva LiveGiu se fallisce prima del primo audio."""
 import asyncio
 import hashlib
 import os
@@ -34,6 +32,8 @@ history = ConversationManager(config.SYSTEM_PROMPT)
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
 _ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (pensaci_bene compreso)
+_PAUSA_GRUPPO = 0.3          # se manca turn_complete, quanto aspettare altre tool call
+_MAX_IN_PROGRESS = 90.0      # col thinking il modello puo' dire "riprovo" all'infinito senza chiudere
 # Battute d'attesa dette con la voce di Live: generate una volta e salvate, perche'
 # mentre un tool lavora il modello tace (con Hydrogen anche 20 s).
 _DIR_ATTESE = os.path.join(config.DATA_DIR, "attese_live")
@@ -72,7 +72,8 @@ def _config(resume_handle=None):
            "session_resumption": {"handle": resume_handle} if resume_handle else {},
            # La fine della frase la decide UNO (Silero VAD) e l'audio arriva senza silenzio finale.
            "realtime_input_config": {"automatic_activity_detection": {"disabled": True}}}
-    if not resume_handle:
+    # Su gemini-4-live history_config fa prendere il primo messaggio testuale per storia: nessuna risposta.
+    if not resume_handle and "gemini-4-live" not in config.LIVE_MODEL:
         cfg["history_config"] = {"initial_history_in_client_content": True}
     if config.LIVE_THINKING and ("gemini-4-live" in config.LIVE_MODEL or "extended-thinking" in config.LIVE_MODEL):
         cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
@@ -99,9 +100,10 @@ async def _apri():
         _sessione = await _apertura.__aenter__()
     _ultimo_uso = time.monotonic()
     if not resuming:
+        state.turno_tainted = False
         turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
                  for m in history.messages[1:]
-                 if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
+                 if m["role"] in ("user", "assistant") and m.get("content")]
         if turni[-config.LIVE_STORIA_MESSAGGI:]:
             await _sessione.send_client_content(turns=turni[-config.LIVE_STORIA_MESSAGGI:], turn_complete=False)
     logger.info(f"[LIVE] sessione {'ripresa' if resuming else 'aperta'} in {time.perf_counter() - t0:.2f}s ({config.LIVE_MODEL})")
@@ -163,7 +165,11 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
 
         from google.genai import types
         fx, sentito, detto, attesi, parlato = tts._EffettoVoce(), [], [], 1, False
-        pending_tools: dict[str, asyncio.Task] = {}
+        pending_tools: dict[str, asyncio.Task] = {}  # id -> esecuzione, finche' la risposta non parte
+        nomi: dict[str, str] = {}
+        gruppo_chiuso = asyncio.Event()  # turn_complete dopo le tool call: il gruppo e' completo
+        invio = None
+        inizio = time.monotonic()
 
         async def _invia_stream():
             while not state.stop_event.is_set():
@@ -181,20 +187,31 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
             if _sessione is not None:
                 await _sessione.send_realtime_input(activity_end={})
 
-        async def _esegui_e_rispondi(fc):
-            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
-            risultato = await asyncio.to_thread(_esegui_tool, tc)
-            if _sessione is not None:
-                await _sessione.send_tool_response(
-                    function_responses=[
-                        types.FunctionResponse(
-                            id=fc.id,
-                            name=fc.name,
-                            response={"result": risultato},
-                            scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
-                        )
-                    ]
-                )
+        # shortcut: un tool veloce aspetta il piu' lento del gruppo; da rifare (vedi HANDOFF.md, 'Toppe e debiti').
+        async def _rispondi():
+            """Un'unica risposta per le tool call chiamate insieme: mandate una a una, il modello
+            risponde alla prima inventando le altre e poi ripete tutto."""
+            nonlocal attesi
+            while pending_tools:
+                await asyncio.wait(list(pending_tools.values()))
+                try:
+                    await asyncio.wait_for(gruppo_chiuso.wait(), _PAUSA_GRUPPO)
+                except TimeoutError:
+                    pass
+                if not all(t.done() for t in pending_tools.values()):
+                    continue
+                gruppo = list(pending_tools.items())
+                if not gruppo or _sessione is None:
+                    return
+                # niente 'scheduling': col thinking attivo il server lo rifiuta
+                risposte = [types.FunctionResponse(
+                    id=fid, name=nomi[fid],
+                    response={"result": f"Errore: {t.exception()}" if t.exception() else t.result()})
+                    for fid, t in gruppo]
+                attesi += 1  # prima di togliere le pendenti: il turno non deve chiudersi nel mezzo
+                await _sessione.send_tool_response(function_responses=risposte)
+                for fid, _ in gruppo:
+                    pending_tools.pop(fid, None)
 
         sender_task = asyncio.create_task(_invia_stream()) if chunk_queue is not None else None
         try:
@@ -208,9 +225,8 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                     if getattr(r, "tool_call_cancellation", None):
                         for cid in (r.tool_call_cancellation.ids or ()):
                             t = pending_tools.pop(cid, None)
-                            if t is not None and not t.done():
+                            if t is not None:
                                 t.cancel()
-                                attesi = max(0, attesi - 1)
                     if r.tool_call:
                         if not parlato:  # tool lento e ancora nessuna parola: battuta d'attesa
                             for fc in r.tool_call.function_calls:
@@ -219,11 +235,13 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                                     eventi.put(("audio", fx.processa(battuta)))
                                     parlato = True
                                     break
+                        gruppo_chiuso.clear()
                         for fc in r.tool_call.function_calls:
-                            attesi += 1
-                            task = asyncio.create_task(_esegui_e_rispondi(fc))
-                            pending_tools[fc.id] = task
-                            task.add_done_callback(lambda _t, fid=fc.id: pending_tools.pop(fid, None))
+                            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+                            nomi[fc.id] = fc.name
+                            pending_tools[fc.id] = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                        if invio is None or invio.done():
+                            invio = asyncio.create_task(_rispondi())
                         continue
                     if r.go_away:
                         logger.info("[LIVE] il server chiude presto la sessione: si riprendera' con session_resumption")
@@ -243,6 +261,18 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                         detto.append(sc.output_transcription.text)
                         eventi.put(("testo", sc.output_transcription.text))
                     if sc.turn_complete:
+                        gruppo_chiuso.set()
+                    # Col thinking turn_complete chiude solo la singola frase: la fine vera e' IDLE.
+                    stato = getattr(sc, "interaction_status", None)
+                    stato = getattr(stato, "value", stato)
+                    if stato == "IDLE":
+                        attesi = 0
+                        break
+                    if stato == "IN_PROGRESS":
+                        if sc.turn_complete and time.monotonic() - inizio > _MAX_IN_PROGRESS:
+                            raise TimeoutError("Live resta IN_PROGRESS")
+                        continue
+                    if sc.turn_complete:
                         attesi = max(0, attesi - 1)
                         break
                 else:
@@ -255,8 +285,8 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                 if not sender_task.done():
                     sender_task.cancel()
                 await asyncio.gather(sender_task, return_exceptions=True)
-            for t in list(pending_tools.values()):
-                if not t.done():
+            for t in [invio, *pending_tools.values()]:
+                if t is not None and not t.done():
                     t.cancel()
             pending_tools.clear()
         eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
@@ -267,9 +297,7 @@ def _eventi(audio16=None, testo=None, chunk_queue=None):
     """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
     q = queue.Queue()
     state.turno_utente += 1
-    state.turno_tainted = False
-    if testo:
-        state.testo_utente = testo
+    state.testo_utente = testo or ""
     fut = asyncio.run_coroutine_threadsafe(
         _turno(q, audio16=audio16, testo=testo, chunk_queue=chunk_queue), _loop
     )

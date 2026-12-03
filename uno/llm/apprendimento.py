@@ -102,7 +102,7 @@ def applica(esito, fatti):
 
     for f in lista("rimuovi"):
         if isinstance(f, str) and f in fatti:
-            tools_logger.info(f"[APPRENDIMENTO] dimentica: {f} -> {memoria('dimentica', f)}")
+            tools_logger.info(f"[APPRENDIMENTO] dimentica: {f} -> {memoria('dimentica', f, esatto=True)}")
     for f in (lista("stile") + lista("aggiungi"))[:config.APPRENDI_MAX_NUOVI]:
         if isinstance(f, str) and f.strip():
             tools_logger.info(f"[APPRENDIMENTO] ricorda: {f} -> {memoria('ricorda', f)}")

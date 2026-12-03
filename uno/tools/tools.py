@@ -409,8 +409,8 @@ def _cattura_schermo():
     fd, path = tempfile.mkstemp(suffix=".jpg")
     os.close(fd)
     try:
-        from ..audio.tts import _PS_BASE
-        r = subprocess.run(_PS_BASE + [_PS_SCREENSHOT],
+        ps_base = ["powershell", "-NonInteractive", "-NoProfile", "-Command"]
+        r = subprocess.run(ps_base + [_PS_SCREENSHOT],
                            capture_output=True, text=True, timeout=15,
                            env={**os.environ, "UNO_SHOT": path, "UNO_MAXW": str(config.VISION_MAX_WIDTH)})
         with open(path, "rb") as f:
@@ -514,9 +514,9 @@ def _memoria_salva(fatti):
     os.replace(tmp, config.MEMORIA_FILE)
 
 
-def memoria(azione, fatto=""):
+def memoria(azione, fatto="", esatto=False):
     """Tool LLM: 'ricorda' aggiunge un fatto (dedup case-insensitive, cap a MEMORIA_MAX_FATTI),
-    'dimentica' rimuove i fatti che contengono la sottostringa data."""
+    'dimentica' rimuove i fatti che contengono la sottostringa data (o match esatto se esatto=True)."""
     fatto = " ".join(str(fatto or "").split())  # niente a-capo: il fatto finisce nel system prompt
     if azione not in ("ricorda", "dimentica"):
         return "Errore: azione deve essere 'ricorda' o 'dimentica'."
@@ -524,6 +524,8 @@ def memoria(azione, fatto=""):
         return "Errore: serve il testo del fatto in 'fatto'."
     if len(fatto) > 200:
         return "Errore: fatto troppo lungo, massimo 200 caratteri."
+    if azione == "dimentica" and not esatto and len(fatto) < 4:
+        return "Errore: testo troppo corto per dimenticare."
     try:
         with _memoria_lock:
             fatti = _memoria_carica()
@@ -532,7 +534,10 @@ def memoria(azione, fatto=""):
                     return "Lo sapevo già."
                 _memoria_salva((fatti + [fatto])[-config.MEMORIA_MAX_FATTI:])
                 return "Memorizzato."
-            rimasti = [x for x in fatti if fatto.lower() not in x.lower()]
+            rimasti = [
+                x for x in fatti
+                if (x.lower() != fatto.lower() if esatto else fatto.lower() not in x.lower())
+            ]
             n = len(fatti) - len(rimasti)
             if not n:
                 return f"Nessun fatto in memoria contiene '{fatto}'."

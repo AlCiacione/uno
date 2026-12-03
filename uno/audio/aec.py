@@ -37,6 +37,7 @@ class WebRTCAEC:
         self._apm = None
         self._rtc = None
         self._last_dac_time: float | None = None
+        self._err_logged = False
         self.enabled = False
 
         want = config.AEC_ENABLED if enabled is None else enabled
@@ -78,8 +79,10 @@ class WebRTCAEC:
                 if dac_time is not None:
                     self._last_dac_time = float(dac_time)
                 self._apm.process_reverse_stream(frame)
-        except Exception:
-            pass
+        except Exception as e:
+            if not self._err_logged:
+                self._err_logged = True
+                logger.warning(f"[AEC] errore elaborazione audio: {e}")
 
     def process_capture_16k(self, frame_160: np.ndarray, adc_time: float | None = None) -> np.ndarray:
         pcm = np.asarray(frame_160, dtype=np.int16).reshape(-1)
@@ -101,7 +104,10 @@ class WebRTCAEC:
                     self._apm.set_stream_delay_ms(delay_ms)
                 self._apm.process_stream(frame)
             return np.frombuffer(frame.data, dtype=np.int16).copy()
-        except Exception:
+        except Exception as e:
+            if not self._err_logged:
+                self._err_logged = True
+                logger.warning(f"[AEC] errore elaborazione audio: {e}")
             return pcm
 
 

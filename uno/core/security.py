@@ -1,5 +1,6 @@
 """Sicurezza deterministica di UNO: blacklist percorsi e redactor per i log."""
 from collections.abc import Iterable
+import functools
 import os
 from pathlib import Path
 import re
@@ -39,7 +40,8 @@ def _normalize_path(path) -> str:
     return os.path.normcase(os.path.realpath(os.path.abspath(resolved)))
 
 
-def _blacklisted_dirs() -> tuple[str, ...]:
+@functools.lru_cache(maxsize=None)
+def blacklisted_dirs() -> tuple[str, ...]:
     """Directory sensibili risolte dinamicamente dall'ambiente corrente."""
     dirs = [
         os.path.join("~", ".ssh"),
@@ -89,7 +91,7 @@ def is_path_blacklisted(path) -> bool:
     norm = _normalize_path(path)
     if _has_sensitive_component(norm):
         return True
-    for d in _blacklisted_dirs():
+    for d in blacklisted_dirs():
         if norm == d or norm.startswith(d + os.sep):
             return True
     return False

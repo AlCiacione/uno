@@ -129,6 +129,7 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
 
 def _default_proactive_speak(text: str) -> None:
     """Annuncio proattivo via Edge TTS + PDA (0 token, mai apre Gemini Live)."""
+    state.stop_event.clear()
     state.phase = state.AgentPhase.SPEAKING
     state.set_status(config.UI_COLOR_SPEAK)
     try:

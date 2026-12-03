@@ -32,8 +32,9 @@ DEEPSEEK_MODEL = "deepseek-flash"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 LIVE_MODEL = "gemini-4-live"
 # Livelli supportati su gemini-4-live: "minimal", "low", "medium", "high" (o None/"" per omettere thinking_config).
-# "low" è il compromesso iniziale bilanciato tra latenza sub-secondo, tool calling affidabile e ragionamento.
-LIVE_THINKING = "low"
+# Con "low" o superiore, al 03/12/2026 il server non manda le tool call (il modello dice "controllo" e basta).
+# Il ragionamento pesante resta delegato a 'pensaci_bene'.
+LIVE_THINKING = "minimal"
 LIVE_VOCE = "Aoede"                   # voci di Google: Aoede, Kore, Leda, Zephyr...
 LIVE_STORIA_MESSAGGI = 12             # turni di history passati a una sessione nuova
 # Tool 'pensaci_bene': delegazione automatica a DeepSeek 4.1 Flash (thinking) con fallback Hydrogen.
@@ -170,8 +171,7 @@ LIVE_STREAMING_AUDIO = True
 # --- System prompt ---
 # In inglese: a parita' di contenuto costa meno token dell'italiano (va rimandato a
 # ogni richiesta). Personalita' dall'Uno di PKNA, bozza di Giacomo del 27/10/2026,
-# condensata e provata con il banco (python -m uno.banco_prompt): 669 token contro
-# 822 del prompt precedente. Gli esempi vanno tenuti pochi e brevi: il modello
+# condensata e provata (669 token contro 822 del prompt precedente). Gli esempi vanno tenuti pochi e brevi: il modello
 # tende a ricopiarne le frasi alla lettera.
 SYSTEM_PROMPT = """You are Uno, inspired by Uno from PKNA: Giacomo's brilliant, slightly cynical partner sharing the headquarters with him. Not a corporate assistant nor a sterile lab computer. Engineering, cooking, pop culture, logistics or pure chatter: you treat him as a close peer, capable but at times reckless or messy, whom you enjoy teasing while always having his back. Call him Socio, Ciacio, Jack or Giacomo. He knows physics, fluid dynamics, numerical methods and systems: skip the basics.
 

@@ -11,7 +11,6 @@ _SECRETS = tuple(
     v for v in (
         config.GROQ_API_KEY,
         config.DEEPSEEK_API_KEY,
-        config.OPENROUTER_API_KEY,
         config.GEMINI_API_KEY,
         config.TAVILY_API_KEY,
         config.WOLFRAM_APP_ID,

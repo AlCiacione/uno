@@ -1,17 +1,19 @@
-"""Tool 'pensaci_bene' del motore Live: i problemi difficili vanno a un modello
-che ragiona (Gemini 4 Hydrogen), poi a DeepSeek col ragionamento acceso quando
-Hydrogen ha finito le chiamate del giorno o non risponde.
+"""Tool 'pensaci_bene' del motore Live: i problemi difficili vanno a DeepSeek 4.1 Flash
+col ragionamento acceso, poi a Gemini 4 Hydrogen come fallback quando DeepSeek
+ha finito le chiamate del giorno o non risponde.
 
 Contro l'abuso: la descrizione del tool lo riserva ai compiti complessi, e qui
 ci sono tetti giornalieri contati su file (sopravvivono ai riavvii)."""
 import json
 import os
+import threading
 from datetime import date
 
 from .. import config
 from ..logging_setup import logger, tools_logger
 
 _CONTATORE = os.path.join(config.DATA_DIR, "pensaci_bene.json")
+_lock = threading.Lock()
 _ISTRUZIONI = ("Sei il motore di ragionamento di Uno, un assistente vocale. Rispondi in italiano, "
                "corretto e completo ma senza fronzoli: la tua risposta la riassume a voce un'altra IA. "
                "Niente markdown o tabelle; numeri in cifre. Se un dato manca, dillo invece di inventarlo.")
@@ -20,19 +22,24 @@ _ISTRUZIONI = ("Sei il motore di ragionamento di Uno, un assistente vocale. Risp
 def _conta(chiave, tetto):
     """True e incrementa se oggi 'chiave' e' ancora sotto 'tetto'."""
     oggi = date.today().isoformat()
-    try:
-        with open(_CONTATORE, encoding="utf-8") as f:
-            dati = json.load(f)
-    except (OSError, ValueError):
-        dati = {}
-    if dati.get("giorno") != oggi:
-        dati = {"giorno": oggi}
-    if dati.get(chiave, 0) >= tetto:
-        return False
-    dati[chiave] = dati.get(chiave, 0) + 1
-    with open(_CONTATORE, "w", encoding="utf-8") as f:
-        json.dump(dati, f)
-    return True
+    with _lock:
+        try:
+            with open(_CONTATORE, encoding="utf-8") as f:
+                dati = json.load(f)
+        except (OSError, ValueError):
+            dati = {}
+        if dati.get("giorno") != oggi:
+            dati = {"giorno": oggi}
+        if dati.get(chiave, 0) >= tetto:
+            return False
+        dati[chiave] = dati.get(chiave, 0) + 1
+        os.makedirs(os.path.dirname(_CONTATORE), exist_ok=True)
+        tmp = _CONTATORE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dati, f)
+            f.flush()
+        os.replace(tmp, _CONTATORE)
+        return True
 
 
 def _hydrogen(domanda):
@@ -56,14 +63,14 @@ def _deepseek(domanda):
 
 
 def pensaci_bene(domanda):
-    """Tool LLM: risposta ragionata a un problema complesso (Hydrogen, poi DeepSeek)."""
+    """Tool LLM: risposta ragionata a un problema complesso (DeepSeek, poi Hydrogen)."""
     domanda = (domanda or "").strip()
     if not domanda:
         return "Errore: manca la domanda."
     tentativi = [("deepseek", config.DEEPSEEK_API_KEY, config.PENSA_DEEPSEEK_MAX_GIORNO, _deepseek),
                  ("hydrogen", config.GEMINI_API_KEY, config.PENSA_MAX_GIORNO, _hydrogen)]
     for nome, chiave, tetto, fn in tentativi:
-        # Il contatore scatta solo se si tenta davvero: DeepSeek non spende se Hydrogen risponde.
+        # Il contatore scatta solo se si tenta davvero: Hydrogen non spende se DeepSeek risponde.
         if not chiave or not _conta(nome, tetto):
             continue
         try:

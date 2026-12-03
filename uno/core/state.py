@@ -1,5 +1,5 @@
 """Stato condiviso in-process tra i thread di UNO: code audio/TTS, flag di controllo e metriche di latenza."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 import queue
 import threading
@@ -24,15 +24,6 @@ class PCState:
     idle_seconds: float = 0.0
     updated_at: float = 0.0
 
-
-@dataclass
-class TurnContext:
-    turn_id: int = 0
-    source: str = ""
-    user_text: str = ""
-    tainted: bool = False
-    taint_sources: list[str] = field(default_factory=list)
-    started_at: float = 0.0
 
 # --- Flag ed eventi di controllo ---
 stop_event = threading.Event()        # interrompi tutto (barge-in / arresto)

@@ -29,34 +29,8 @@ ALLOW_NET = os.environ.get("UNO_ALLOW_NET", "0") == "1"
 LETTURA_LIBERA = [_radice(p) for p in {sys.prefix, sys.base_prefix, sys.exec_prefix,
                                         os.environ.get("SystemRoot", r"C:\Windows"), *filter(None, sys.path)}]
 _SCRITTURA = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
-_EXT_VIETATE = {".pem", ".key", ".pfx", ".p12"}
-
-
-def _dir_blacklist():
-    dirs = [
-        os.path.join("~", ".ssh"),
-        os.path.join("~", ".gnupg"),
-        os.path.join("~", ".aws"),
-        os.path.join("~", ".azure"),
-    ]
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        dirs.append(appdata)
-    localappdata = os.environ.get("LOCALAPPDATA")
-    if localappdata:
-        for rel in (
-            os.path.join("Google", "Chrome", "User Data"),
-            os.path.join("Microsoft", "Edge", "User Data"),
-            "BraveSoftware",
-            os.path.join("Microsoft", "Credentials"),
-            os.path.join("Microsoft", "Vault"),
-            os.path.join("Microsoft", "Windows", "Notifications"),
-        ):
-            dirs.append(os.path.join(localappdata, rel))
-    return tuple(_radice(d) for d in dirs)
-
-
-BLACKLIST_DIRS = _dir_blacklist()
+_EXT_VIETATE = {e for e in os.environ.get("UNO_BLACKLIST_EXTS", ".pem,.key,.pfx,.p12").split(",") if e}
+BLACKLIST_DIRS = tuple(_radice(d) for d in os.environ.get("UNO_BLACKLIST_DIRS", "").split(os.pathsep) if d)
 
 
 def _ha_componente_sensibile(norm):

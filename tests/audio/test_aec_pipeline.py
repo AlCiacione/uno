@@ -1,31 +1,22 @@
-"""Self-check offline della Fase 2: WebRTC AEC 10ms, ring buffer TTS,
-WakeWordDetector, barge-in post-AEC, streaming VAD e wiring Orchestrator.
-
-`uv run python -m uno.audio.test_aec_pipeline` dalla root del progetto.
-"""
+"""Test offline della Fase 2: WebRTC AEC 10ms, ring buffer TTS, WakeWordDetector,
+barge-in post-AEC, streaming VAD e wiring Orchestrator."""
 import asyncio
-import logging
-import os
-import tempfile
 import threading
 import time
 from unittest import mock
 
 import numpy as np
 
-logging.disable(logging.CRITICAL)
-
 from uno import config
 from uno.audio import tts, vad
 from uno.audio.aec import WebRTCAEC, resample_24k_to_16k
 from uno.audio.wakeword import WakeWordDetector
 from uno.core import state
-from uno.core.events import Event, EventBus, Priority
+from uno.core.events import EventBus, Priority
 from uno.core.orchestrator import Orchestrator
 
 
-def _test_resample_e_aec():
-    # Sinusoide 500 Hz @ 24 kHz (240 campioni) -> 16 kHz (160 campioni).
+def test_resample_24k_to_16k_and_webrtc_aec():
     t = np.arange(240, dtype=np.float32) / 24000.0
     s24 = (np.sin(2 * np.pi * 500.0 * t) * 10000.0).astype(np.int16)
     s16 = resample_24k_to_16k(s24)
@@ -43,7 +34,7 @@ def _test_resample_e_aec():
     assert np.array_equal(aec_off.process_capture_16k(s16, adc_time=1.00), s16)
 
 
-def _test_ring_buffer_tts():
+def test_ring_buffer_basic_and_clear():
     rb = tts._AudioRingBuffer(capacity=1000)
     samples = np.arange(240, dtype=np.int16)
     assert rb.write(samples) == 240
@@ -58,13 +49,30 @@ def _test_ring_buffer_tts():
     assert np.all(rb.read(240) == 0)
 
 
-def _test_wakeword():
-    empty_dir = tempfile.mkdtemp()
-    det = WakeWordDetector(model_path=os.path.join(empty_dir, "missing.onnx"), models_dir=empty_dir)
+def test_ring_buffer_wraparound_and_overflow():
+    rb = tts._AudioRingBuffer(capacity=10)
+    assert rb.write(np.arange(7, dtype=np.int16)) == 7
+    assert np.array_equal(rb.read(4), np.arange(4, dtype=np.int16))
+    assert rb.available() == 3
+    assert rb.free() == 7
+
+    # Scrittura che fa wrap-around oltre la fine dell'array e tronca all'overflow.
+    written = rb.write(np.arange(100, 110, dtype=np.int16))
+    assert written == 7
+    assert rb.available() == 10
+    assert rb.free() == 0
+
+    got = rb.read(10)
+    expected = np.array([4, 5, 6, 100, 101, 102, 103, 104, 105, 106], dtype=np.int16)
+    assert np.array_equal(got, expected)
+    assert rb.available() == 0
+
+
+def test_wakeword_missing_model_and_cooldown(tmp_path):
+    det = WakeWordDetector(model_path=str(tmp_path / "missing.onnx"), models_dir=str(tmp_path))
     assert det.available is False
     assert det.detect(np.zeros(160, dtype=np.int16)) is False
 
-    # Simula detector disponibile con score controllato e cooldown.
     det.available = True
     det.threshold = 0.5
     det.cooldown_seconds = 2.0
@@ -77,53 +85,34 @@ def _test_wakeword():
         assert det.detect(blk, now=13.0) is True   # fuori cooldown
 
 
-def _test_barge_in_e_streaming_vad():
-    loop = asyncio.new_event_loop()
-    bus = EventBus(loop)
-    old_bus, old_phase = state.event_bus, state.phase
+async def test_barge_in_requires_consecutive_frames_and_emits_prebuffer(monkeypatch):
+    bus = EventBus(asyncio.get_running_loop())
     state.event_bus = bus
     state.phase = state.AgentPhase.SPEAKING
     state.stop_event.clear()
-    vad._barge_reset()
-    vad._prebuffer.clear()
 
-    try:
-        # 2 blocchi da 512 (8 frame da 10 ms = 1280 campioni -> 2 blocchi da 512): NON deve scattare.
-        hit_scores = [0.9, 0.9, 0.1, 0.9, 0.9, 0.9, 0.9]
-        idx = {"i": 0}
+    hit_scores = iter([0.9, 0.9, 0.1, 0.9, 0.9, 0.9, 0.9])
+    frame = np.full(160, 1000, dtype=np.int16)
 
-        def fake_barge_score(_blk):
-            v = hit_scores[idx["i"]]
-            idx["i"] += 1
-            return v
+    monkeypatch.setattr(vad, "_barge_vad_score", lambda _blk: next(hit_scores))
+    monkeypatch.setattr(vad.aec, "process_capture_16k", lambda f, adc_time=None: f)
 
-        frame = np.full(160, 1000, dtype=np.int16)
-        with mock.patch.object(vad, "_barge_vad_score", side_effect=fake_barge_score), \
-             mock.patch.object(vad.aec, "process_capture_16k", side_effect=lambda f, adc_time=None: f):
-            # 12 frame = 1920 campioni = 3 blocchi da 512 (0.9, 0.9, 0.1 -> reset)
-            for _ in range(12):
-                vad.process_input_frame(frame)
-            assert not state.stop_event.is_set() and bus.qsize() == 0
+    # 12 frame = 1920 campioni = 3 blocchi da 512 (0.9, 0.9, 0.1 -> reset)
+    for _ in range(12):
+        vad.process_input_frame(frame)
+    assert not state.stop_event.is_set() and bus.qsize() == 0
 
-            # Altri 14 frame = almeno 4 blocchi consecutivi >= 0.75 -> barge-in!
-            for _ in range(14):
-                vad.process_input_frame(frame)
-            assert state.stop_event.is_set()
+    # Altri 14 frame = almeno 4 blocchi consecutivi >= 0.75 -> barge-in!
+    for _ in range(14):
+        vad.process_input_frame(frame)
+    assert state.stop_event.is_set()
 
-        ev = loop.run_until_complete(asyncio.wait_for(bus.get(), timeout=1.0))
-        assert ev.kind == "barge_in" and ev.priority == Priority.CRITICAL_STOP
-        assert len(ev.payload["prebuffer"]) > 0
-    finally:
-        state.stop_event.clear()
-        vad._barge_reset()
-        state.event_bus, state.phase = old_bus, old_phase
-        loop.close()
+    ev = await asyncio.wait_for(bus.get(), timeout=1.0)
+    assert ev.kind == "barge_in" and ev.priority == Priority.CRITICAL_STOP
+    assert len(ev.payload["prebuffer"]) > 0
 
-    # stream_utterance_with_vad: invia prebuffer + chunk parlati in tempo reale prima del silenzio.
-    state.stop_event.clear()
-    while not state.audio_queue.empty():
-        state.audio_queue.get_nowait()
 
+def test_stream_utterance_with_vad_sends_prebuffer_and_speech(monkeypatch):
     received = []
     pre = np.array([11, 22, 33], dtype=np.int16)
     speech_chunk = np.full(512, 0.2, dtype=np.float32)
@@ -139,20 +128,57 @@ def _test_barge_in_e_streaming_vad():
     t = threading.Thread(target=feed, daemon=True)
     t.start()
     vad_scores = iter([0.9, 0.0, 0.0, 0.0, 0.0])
-    with mock.patch.object(vad, "_vad_score", side_effect=lambda _c: next(vad_scores, 0.0)):
-        spoke = vad.stream_utterance_with_vad(
-            on_chunk=received.append,
-            prebuffer=pre,
-            silence_duration=0.05,
-            max_wait_seconds=1.0,
-        )
+    monkeypatch.setattr(vad, "_vad_score", lambda _c: next(vad_scores, 0.0))
+
+    spoke = vad.stream_utterance_with_vad(
+        on_chunk=received.append,
+        prebuffer=pre,
+        silence_duration=0.05,
+        max_wait_seconds=1.0,
+    )
     t.join(timeout=1.0)
     assert spoke is True
     assert np.array_equal(received[0], pre)
     assert len(received) >= 2
 
 
-def _test_orchestrator_wakeword_e_barge_in():
+def test_stream_utterance_with_vad_timeout_returns_false():
+    received = []
+    spoke = vad.stream_utterance_with_vad(
+        on_chunk=received.append,
+        silence_duration=0.05,
+        max_wait_seconds=0.05,
+    )
+    assert spoke is False
+    assert received == []
+
+
+async def test_process_input_frame_wakeword_only_in_idle(monkeypatch):
+    bus = EventBus(asyncio.get_running_loop())
+    state.event_bus = bus
+    monkeypatch.setattr(config, "WAKEWORD_ENABLED", True)
+    monkeypatch.setattr(config, "BARGE_IN_ENABLED", False)
+    monkeypatch.setattr(vad.aec, "process_capture_16k", lambda f, adc_time=None: f)
+
+    fake_det = mock.MagicMock(available=True)
+    fake_det.detect.return_value = True
+    monkeypatch.setattr(vad, "get_wakeword_detector", lambda: fake_det)
+
+    frame = np.zeros(160, dtype=np.int16)
+
+    # Durante SPEAKING non deve emettere wakeword_triggered.
+    state.phase = state.AgentPhase.SPEAKING
+    vad.process_input_frame(frame)
+    assert bus.qsize() == 0
+
+    # In IDLE invece si'.
+    state.phase = state.AgentPhase.IDLE
+    vad.process_input_frame(frame)
+    ev = await asyncio.wait_for(bus.get(), timeout=1.0)
+    assert ev.kind == "wakeword_triggered" and ev.source == "wakeword"
+
+
+def test_orchestrator_wakeword_prewarm_and_barge_in():
     prewarm_calls = []
     cycles = []
     started = threading.Event()
@@ -189,16 +215,3 @@ def _test_orchestrator_wakeword_e_barge_in():
         finally:
             orch.stop()
             orch.join(timeout=2.0)
-
-
-def demo():
-    _test_resample_e_aec()
-    _test_ring_buffer_tts()
-    _test_wakeword()
-    _test_barge_in_e_streaming_vad()
-    _test_orchestrator_wakeword_e_barge_in()
-    print("ok")
-
-
-if __name__ == "__main__":
-    demo()

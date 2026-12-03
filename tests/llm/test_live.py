@@ -1,4 +1,8 @@
 """Test offline per uno.llm.live e uno.llm.pensa."""
+import asyncio
+import queue
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -48,7 +52,7 @@ def test_live_config_declarations_and_session_resumption(monkeypatch):
     assert "pensaci_bene" in nomi and "get_weather" in nomi and "file" in nomi
     assert all(f.get("behavior") == "NON_BLOCKING" for f in decls)
     assert cfg.get("session_resumption") == {}
-    assert cfg.get("history_config") == {"initial_history_in_client_content": True}
+    assert "history_config" not in cfg  # su gemini-4-live inghiotte il primo messaggio testuale
     assert cfg.get("thinking_config") == {"thinking_level": config.LIVE_THINKING}
 
     cfg_res = live._config("hdl-123")
@@ -63,6 +67,7 @@ def test_live_config_declarations_and_session_resumption(monkeypatch):
     monkeypatch.setattr(config, "LIVE_THINKING", "low")
     monkeypatch.setattr(config, "LIVE_MODEL", "gemini-3.8-live")
     assert "thinking_config" not in live._config(None)
+    assert live._config(None)["history_config"] == {"initial_history_in_client_content": True}
 
 
 def test_live_disponibile_checks_gemini_api_key(monkeypatch):
@@ -145,3 +150,69 @@ def test_avvia_stream_consumes_until_first_audio_and_raises_live_giu():
     state.stop_event.set()
     res = list(live._avvia_gen(iter([("testo", "interrotto")]), "turno"))
     assert res == [("testo", "interrotto")]
+
+
+@pytest.mark.parametrize("col_thinking", [False, True])
+def test_turno_risponde_ai_tool_in_blocco_e_aspetta_idle(monkeypatch, col_thinking):
+    def msg(chiamata=None, **sc):
+        campi = dict(input_transcription=None, output_transcription=None, model_turn=None,
+                     turn_complete=False, interaction_status=None)
+        return SimpleNamespace(
+            tool_call=SimpleNamespace(function_calls=[
+                SimpleNamespace(id=chiamata, name="get_weather", args={"city": chiamata})]) if chiamata else None,
+            go_away=None, server_content=None if chiamata else SimpleNamespace(**{**campi, **sc}))
+
+    def detto(testo):
+        return msg(output_transcription=SimpleNamespace(text=testo))
+
+    class Sessione:
+        def __init__(self):
+            self.risposte, self.risposto, self.iniziato = [], asyncio.Event(), False
+
+        async def send_client_content(self, **_):
+            pass
+
+        async def send_tool_response(self, function_responses):
+            self.risposte.append(function_responses)
+            self.risposto.set()
+
+        async def receive(self):
+            stato = {"interaction_status": "IN_PROGRESS"} if col_thinking else {}
+            if not self.iniziato:  # come un socket: il copione non si ripete
+                self.iniziato = True
+                if col_thinking:
+                    yield detto("controllo ")
+                    yield msg(turn_complete=True, **stato)  # frase di cortesia: il turno continua
+                yield msg("Roma")
+                yield msg("Milano")
+                if not col_thinking:
+                    yield msg(turn_complete=True)
+            await self.risposto.wait()
+            yield detto("fatto")
+            yield msg(turn_complete=True, **({"interaction_status": "IDLE"} if col_thinking else {}))
+
+    sessione = Sessione()
+    monkeypatch.setattr(live, "_sessione", sessione)
+    monkeypatch.setattr(live, "_turno_lock", None)
+    monkeypatch.setattr(live, "_battuta", lambda nome: None)
+    monkeypatch.setattr(live, "_esegui_tool", lambda tc: tc["function"]["arguments"])
+    eventi = queue.Queue()
+    asyncio.run(asyncio.wait_for(live._turno(eventi, testo="meteo?"), 5))
+
+    assert [[r.id for r in blocco] for blocco in sessione.risposte] == [["Roma", "Milano"]]
+    assert all(r.scheduling is None for r in sessione.risposte[0])
+    usciti = list(eventi.queue)
+    assert usciti[-1] == ("fine", ("meteo?", "controllo fatto" if col_thinking else "fatto"))
+
+
+def test_eventi_keeps_taint_across_turns_and_resets_testo_utente(monkeypatch):
+    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None):
+        q.put(("fine", (testo or "", "ok")))
+
+    monkeypatch.setattr(live, "_turno", fake_turno)
+    state.turno_tainted = True
+    state.testo_utente = "sì"
+
+    list(live._eventi(testo=None))
+    assert state.turno_tainted is True
+    assert state.testo_utente == ""

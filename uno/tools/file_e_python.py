@@ -16,7 +16,7 @@ import uuid
 
 from .. import config
 from ..core import state
-from ..core.security import assert_path_allowed, is_path_blacklisted
+from ..core.security import BLACKLISTED_EXTENSIONS, assert_path_allowed, blacklisted_dirs, is_path_blacklisted
 from ..logging_setup import tools_logger
 
 SANDBOX = os.path.realpath(config.SANDBOX_DIR)
@@ -145,6 +145,8 @@ def _esegui(azione, p, d, contenuto):
             shutil.copy2(p, d)
         return f"{'Spostato' if azione == 'sposta' else 'Copiato'} {_nome(p)} in {_nome(d)}."
     if azione == "elimina":
+        if os.path.normcase(p) == os.path.normcase(SANDBOX):
+            return "Errore: non elimino la sandbox intera."
         if not _dentro(p, SANDBOX):
             return _elimina_fuori(p)
         shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
@@ -194,7 +196,7 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
         if azione not in ("scrivi", "aggiungi", "crea_cartella") and not os.path.exists(p):
             return f"Errore: {_nome(p)} non esiste."
         d, d_sandbox = _risolvi(destinazione) if azione in ("sposta", "copia") else (None, True)
-        if p_sandbox and d_sandbox:
+        if p_sandbox and d_sandbox and not (state.turno_tainted and azione != "leggi"):
             return _esegui(azione, p, d, contenuto)
         verbo = {"elimina": "spostare in DA ELIMINARE", "leggi": "aprire", "crea_cartella": "creare la cartella"}.get(azione, azione)
         cosa = f"{verbo} {_nome(p)}" + (f" in {_nome(d)}" if d else "")
@@ -208,6 +210,10 @@ _RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "python_runne
 _UV = shutil.which("uv") or os.path.expanduser(r"~\.local\bin\uv.exe")
 _LIBRERIA_OK = re.compile(r"^[A-Za-z0-9_.\-]+(\[[A-Za-z0-9_,\-]+\])?([<>=!~]=?[A-Za-z0-9_.*]+)?$")
 _IMMAGINI = (".png", ".jpg", ".jpeg", ".svg", ".pdf")
+_ENV_PERMESSE = {
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+    "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH",
+}
 
 
 def _esegui_python(codice, consentiti, librerie=()):
@@ -221,9 +227,11 @@ def _esegui_python(codice, consentiti, librerie=()):
     prima = {n: os.path.getmtime(os.path.join(SANDBOX, n)) for n in os.listdir(SANDBOX)}
     tmp = os.path.join(SANDBOX, ".tmp")
     os.makedirs(tmp, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}  # niente ambiente di UNO come base
+    env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_PERMESSE}
     env |= {"UNO_SANDBOX": SANDBOX, "UNO_CONSENTITI": os.pathsep.join(consentiti),
             "UNO_ALLOW_NET": "0",
+            "UNO_BLACKLIST_DIRS": os.pathsep.join(blacklisted_dirs()),
+            "UNO_BLACKLIST_EXTS": ",".join(sorted(BLACKLISTED_EXTENSIONS)),
             "MPLBACKEND": "Agg", "MPLCONFIGDIR": os.path.join(SANDBOX, ".matplotlib"),
             "TEMP": tmp, "TMP": tmp, "PYTHONIOENCODING": "utf-8"}
     con = [a for lib in (*config.PYTHON_LIBRERIE_BASE, *librerie) for a in ("--with", lib)]
@@ -265,6 +273,11 @@ def python(codice, librerie=None):
     sbagliate = [x for x in librerie if not _LIBRERIA_OK.match(x)]
     if sbagliate:
         return f"Errore: nomi di libreria non validi: {sbagliate}."
+    if librerie:
+        return _chiedi(
+            f"installare {', '.join(librerie)} ed eseguire lo script",
+            lambda: _esegui_python(codice, [], librerie),
+        )
     try:
         return _esegui_python(codice, [], librerie)
     except Exception as e:

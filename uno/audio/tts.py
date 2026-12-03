@@ -105,26 +105,6 @@ def _sapi_pcm(text):
         os.remove(path)
 
 
-def prewarm():
-    """Fire-and-forget: fa una sintesi a vuoto all'inizio del ciclo, mentre
-    l'utente parla, cosi' la prima frase trova gia' calda la cache DNS del SO e
-    i ticket TLS di sessione (la connessione non e' condivisa: ognuno apre la
-    sua, ma DNS e handshake ripartono da caldo)."""
-    # ponytail: rimuovere se i log LATENZA non mostrano guadagno su primo_audio
-    t0 = time.perf_counter()
-    fut = asyncio.run_coroutine_threadsafe(_synth_coro("Ok."), _loop)
-    fut.add_done_callback(lambda f: _log_prewarm(f, t0))
-
-
-def _log_prewarm(fut, t0):
-    """Callback del prewarm: logga solo, non alimenta la coda TTS."""
-    exc = fut.exception()
-    if exc:
-        logger.debug(f"Prewarm TTS fallito: {exc}")
-    else:
-        logger.debug(f"Prewarm TTS in {time.perf_counter() - t0:.2f}s")
-
-
 # --- Effetto DSP "PDA" ------------------------------------------------------
 def _eq_fir(points, sample_rate, taps=511):
     """FIR a fase lineare dalla curva [(freq Hz, dB), ...], interpolata in log-frequenza."""
@@ -320,17 +300,11 @@ class Flusso:
 
 
 def avvia_sintesi(text):
-    """Avvia subito la sintesi Edge in background; l'audio si ritira con blocchi_sintesi()."""
+    """Avvia subito la sintesi Edge in background."""
     sink = queue.Queue()
     fut = asyncio.run_coroutine_threadsafe(_synth_coro(text, sink), _loop)
     fut.sink = sink
     return fut
-
-
-def blocchi_sintesi(text, fut):
-    """PCM int16 (con effetto voce) della sintesi avviata, a blocchi man mano
-    che arriva. Per chi non suona sugli altoparlanti del PC (il server)."""
-    return _blocchi(text, fut)
 
 
 def say(text, done=None, timeout=None):

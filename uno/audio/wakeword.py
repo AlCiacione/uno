@@ -53,6 +53,10 @@ class WakeWordDetector:
         self._mel_sess = None
         self._emb_sess = None
         self._ww_sess = None
+        self._mel_in = None
+        self._emb_in = None
+        self._ww_in = None
+        self._err_logged = False
         self._audio_buf = np.zeros(0, dtype=np.int16)
         self._mel_buf = deque(maxlen=76)
         self._emb_buf = deque(maxlen=16)
@@ -72,6 +76,9 @@ class WakeWordDetector:
             self._mel_sess = ort.InferenceSession(mel_path, opts, providers=["CPUExecutionProvider"])
             self._emb_sess = ort.InferenceSession(emb_path, opts, providers=["CPUExecutionProvider"])
             self._ww_sess = ort.InferenceSession(self.model_path, opts, providers=["CPUExecutionProvider"])
+            self._mel_in = self._mel_sess.get_inputs()[0].name
+            self._emb_in = self._emb_sess.get_inputs()[0].name
+            self._ww_in = self._ww_sess.get_inputs()[0].name
             self.available = True
             logger.info(f"[WAKEWORD] modello caricato: {os.path.basename(self.model_path)}")
         except Exception as e:
@@ -85,8 +92,7 @@ class WakeWordDetector:
 
     def _score_block_80ms(self, block_1280: np.ndarray) -> float:
         x = block_1280.astype(np.float32).reshape(1, -1)
-        mel_in = self._mel_sess.get_inputs()[0].name
-        mel = self._mel_sess.run(None, {mel_in: x})[0]
+        mel = self._mel_sess.run(None, {self._mel_in: x})[0]
         # Normalizzazione standard openWakeWord: mel / 10 + 2
         mel = np.squeeze(mel) / 10.0 + 2.0
         if mel.ndim == 1:
@@ -99,15 +105,13 @@ class WakeWordDetector:
             return 0.0
 
         mel_win = np.array(self._mel_buf, dtype=np.float32)[np.newaxis, :, :, np.newaxis]
-        emb_in = self._emb_sess.get_inputs()[0].name
-        emb = self._emb_sess.run(None, {emb_in: mel_win})[0]
+        emb = self._emb_sess.run(None, {self._emb_in: mel_win})[0]
         self._emb_buf.append(np.squeeze(emb))
         if len(self._emb_buf) < 16:
             return 0.0
 
         emb_win = np.array(self._emb_buf, dtype=np.float32)[np.newaxis, :, :]
-        ww_in = self._ww_sess.get_inputs()[0].name
-        prob = self._ww_sess.run(None, {ww_in: emb_win})[0]
+        prob = self._ww_sess.run(None, {self._ww_in: emb_win})[0]
         return float(np.ravel(prob)[0])
 
     def detect(self, frame_16k_int16: np.ndarray, now: float | None = None) -> bool:
@@ -125,7 +129,10 @@ class WakeWordDetector:
             self._audio_buf = self._audio_buf[1280:]
             try:
                 score = self._score_block_80ms(blk)
-            except Exception:
+            except Exception as e:
+                if not self._err_logged:
+                    self._err_logged = True
+                    logger.warning(f"[WAKEWORD] errore inferenza ONNX: {e}")
                 continue
             if score >= self.threshold and (now - self._last_trigger) >= self.cooldown_seconds:
                 self._last_trigger = now

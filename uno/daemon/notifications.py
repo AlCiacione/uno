@@ -22,17 +22,21 @@ def is_app_whitelisted(app_name: str, whitelist: Iterable[str]) -> bool:
     return any(w in low for w in items)
 
 
-def _winrt_available() -> bool:
-    try:
-        import winsdk.windows.ui.notifications.management as _  # noqa: F401
-        return True
-    except Exception:
-        return False
-
-
 def _wpn_db_path() -> str:
     localappdata = os.environ.get("LOCALAPPDATA", "")
     return os.path.join(localappdata, "Microsoft", "Windows", "Notifications", "wpndatabase.db")
+
+
+def _wpn_signature(src_db: str) -> tuple[tuple[int, int] | None, ...]:
+    """Firma (mtime_ns, size) del DB e del suo -wal per evitare copie inutili."""
+    sig = []
+    for suffix in ("", "-wal"):
+        try:
+            st = os.stat(src_db + suffix)
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
 
 
 def _read_wpndatabase_since(last_arrival: int) -> tuple[int, list[tuple[str, str]]]:
@@ -88,6 +92,7 @@ class NotificationsWatcher:
         self.whitelist = list(config.NOTIFICATIONS_WHITELIST if whitelist is None else whitelist)
         self.poll_seconds = poll_seconds
         self._last_arrival = 0
+        self._last_sig = None
         self._disabled_logged = False
 
     async def run(self, stop_event: asyncio.Event) -> None:
@@ -95,40 +100,43 @@ class NotificationsWatcher:
             logger.info("[DAEMON] NotificationsWatcher inattivo (whitelist vuota)")
             return
 
-        has_winrt = await asyncio.to_thread(_winrt_available)
-        has_db = os.path.isfile(_wpn_db_path())
-        if not has_winrt and not has_db:
+        if not os.path.isfile(_wpn_db_path()):
             logger.info("[DAEMON] NotificationsWatcher disattivato: nessuna sorgente disponibile")
             return
 
         # Inizializza il cursore temporale al momento dell'avvio (ignora notifiche vecchie).
-        if has_db:
-            try:
-                self._last_arrival, _ = await asyncio.to_thread(_read_wpndatabase_since, 0)
-            except Exception as e:
-                logger.info(f"[DAEMON] NotificationsWatcher fallback DB non disponibile: {e}")
-                return
+        try:
+            sig = _wpn_signature(_wpn_db_path())
+            self._last_arrival, _ = await asyncio.to_thread(_read_wpndatabase_since, 0)
+            self._last_sig = sig
+        except Exception as e:
+            logger.info(f"[DAEMON] NotificationsWatcher fallback DB non disponibile: {e}")
+            return
 
         logger.info("[DAEMON] NotificationsWatcher avviato (fallback SQLite read-only)")
         while not stop_event.is_set():
             try:
-                self._last_arrival, items = await asyncio.to_thread(
-                    _read_wpndatabase_since, self._last_arrival
-                )
-                for app_id, msg in items:
-                    if not is_app_whitelisted(app_id, self.whitelist):
-                        continue  # scarto silenzioso senza loggare app fuori whitelist
-                    await self.bus.emit(
-                        Priority.PROACTIVE_INFO,
-                        "proactive_notice",
-                        {"text": msg, "key": f"notif:{app_id.lower()}"},
-                        source="notifications",
+                sig = _wpn_signature(_wpn_db_path())
+                if sig != self._last_sig:
+                    self._last_arrival, items = await asyncio.to_thread(
+                        _read_wpndatabase_since, self._last_arrival
                     )
+                    self._last_sig = sig
+                    for app_id, msg in items:
+                        if not is_app_whitelisted(app_id, self.whitelist):
+                            continue  # scarto silenzioso senza loggare app fuori whitelist
+                        await self.bus.emit(
+                            Priority.PROACTIVE_INFO,
+                            "proactive_notice",
+                            {"text": msg, "key": f"notif:{app_id.lower()}"},
+                            source="notifications",
+                        )
             except Exception as e:
                 if not self._disabled_logged:
-                    logger.info(f"[DAEMON] NotificationsWatcher degradato: {e}")
+                    logger.info(f"[DAEMON] NotificationsWatcher errore temporaneo: {e}")
                     self._disabled_logged = True
-                return
+                else:
+                    logger.debug(f"[DAEMON] NotificationsWatcher errore temporaneo: {e}")
 
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=self.poll_seconds)

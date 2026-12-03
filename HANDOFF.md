@@ -1,7 +1,7 @@
 # HANDOFF — UNO 3.0
 
 ## Overview & How It Works
-UNO è un assistente vocale personale per Windows 11 (Python 3.12 + `uv`) basato su **due soli modelli**: **Gemini 4 Live** (`gemini-4-live`, voce bidirezionale on-demand con `LIVE_THINKING = "low"` e tool calling) + **DeepSeek V4.1 Flash (`deepseek-flash`, ~200 tk/s)** per delegazione automatica su problemi complessi (`pensaci_bene`), apprendimento memoria, vision schermo e futuri `reader.py`/Gatekeeper. Edge TTS + DSP PDA resta per gli annunci proattivi a 0 token e WYHIWR. Interfaccia a pallino Tkinter su main thread e tool locali sandboxati (la parte Android / `server.py` è stata rimossa per essere rifatta da zero in seguito).
+UNO è un assistente vocale personale per Windows 11 (Python 3.12 + `uv`) basato su **due soli modelli**: **Gemini 4 Live** (`gemini-4-live`, voce bidirezionale on-demand con `LIVE_THINKING = "minimal"` e tool calling) + **DeepSeek V4.1 Flash (`deepseek-flash`, ~200 tk/s)** per delegazione automatica su problemi complessi (`pensaci_bene`), apprendimento memoria, vision schermo e futuri `reader.py`/Gatekeeper. Edge TTS + DSP PDA resta per gli annunci proattivi a 0 token e WYHIWR. Interfaccia a pallino Tkinter su main thread e tool locali sandboxati (la parte Android / `server.py` è stata rimossa per essere rifatta da zero in seguito).
 
 Il piano di evoluzione **UNO 3.0** (`docs/uno_3_0/piano_tecnico_modulare.md`) prevede una riscrittura incrementale del solo core orchestratore (`main.py`, `core/state.py` + `events.py`, `policy.py`, `security.py`, `orchestrator.py`), mantenendo ed evolvendo per fasi i moduli foglia.
 
@@ -33,7 +33,7 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
     - `uno/audio/wakeword.py`: `WakeWordDetector` su `onnxruntime` puro (catena 3 modelli openWakeWord, degradazione pulita se i file `.onnx` mancano, `--download` per scaricare `hey_jarvis_v0.1.onnx`).
     - `uno/audio/vad.py`: `InputStream` 10 ms (`blocksize=160` int16), `process_input_frame` (`AEC -> prebuffer 300ms -> barge-in post-AEC -> wakeword`), e `stream_utterance_with_vad`.
     - `uno/llm/live.py`, `uno/core/orchestrator.py`, `uno/main.py`: aggiunto `avvia_stream(chunk_queue)` per inviare l'audio a Live in tempo reale mentre l'utente parla, gestione `wakeword_triggered` (pre-warm Live) e `barge_in` (interruzione + riavvio col pre-buffer).
-    - **Upgrade `gemini-4-live`:** `LIVE_MODEL = "gemini-4-live"` e `LIVE_THINKING = "low"` (`uno/config.py`, `uno/llm/live.py`, `tests/llm/test_live.py`). Benchmark WebSocket locale pronto in scratch (`bench_live.py`, non eseguibile dal sandbox per blocco proxy `HTTP 403` su WebSocket upgrade).
+    - **Upgrade `gemini-4-live`:** `LIVE_MODEL = "gemini-4-live"` e `LIVE_THINKING = "minimal"` (al 03/12/2026 con `low` o superiore il server non manda le tool call, provato anche su WebSocket puro; `live.py` manda le risposte dei tool in un unico blocco, senza `scheduling`, e col thinking chiude il turno solo su `interaction_status = IDLE`; su `gemini-4-live` non si manda `history_config`, che faceva andare in timeout l'input `testo=`) (`uno/config.py`, `uno/llm/live.py`, `tests/llm/test_live.py`). Benchmark WebSocket locale pronto in scratch (`bench_live.py`, non eseguibile dal sandbox per blocco proxy `HTTP 403` su WebSocket upgrade).
     - `uno/audio/test_aec_pipeline.py`: suite offline per AEC, ring-buffer, wake-word, barge-in, streaming VAD e Orchestrator.
   - **Audit & hardening post-Fase 2 completati e verificati:**
     - `uno/core/orchestrator.py` & `uno/main.py`: spostati `stop_event.clear()` e `tts.drain_pending()` dentro `processing_lock` (risolve race su barge-in); invertito ordine hook di shutdown (`tts.drain_pending` prima di `tts.stop_worker`).
@@ -41,9 +41,17 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
     - `uno/llm/pensa.py`: `_conta` protetto da `threading.Lock` e scrittura atomica (`.tmp` + `os.replace`).
     - `uno/llm/live.py`: unificati `_turno`/`_turno_stream` e `_eventi`/`_eventi_stream` (`_avvia_gen`).
     - Pulizia codice morto e dipendenze: rimossi `uno/text_processing.py`, `num2words` (`pyproject.toml`), `openrouter`, `tts.prewarm`/`blocchi_sintesi`, `state.TurnContext`, costanti inutilizzate in `config.py`, `_winrt_available()` in `notifications.py`, accoppiamento `tools.py -> tts.py`; aggiunto logging one-shot in `aec.py` e `wakeword.py` + caching nomi input ONNX in `wakeword.py`.
+  - **Fix post-audit (`sistemare.md`, 03/12/2026):**
+    - `uno/tools/file_e_python.py`: allowlist `_ENV_PERMESSE` per il subprocess `python`, conferma obbligatoria su `librerie` non vuote (senza doppia conferma da `dispatcher.py`), blocco eliminazione della root `SANDBOX` (`""`, `"."`, `"sandbox"`).
+    - `uno/tools/dispatcher.py` & `uno/llm/live.py`: `memoria` aggiunta a `_TAINT_GATED`; `turno_tainted` persistente per tutta la sessione Live (azzerato solo a nuova sessione in `_apri`); `state.testo_utente` azzerato a ogni turno in `_eventi`.
+    - `uno/core/orchestrator.py`: `state.stop_event.clear()` in `_default_proactive_speak` per non perdere annunci proattivi dopo l'hotkey.
+    - `uno/tools/tools.py` & `uno/llm/apprendimento.py`: `memoria("dimentica", ...)` richiede almeno 4 caratteri salvo `esatto=True` usato da `apprendimento.applica`.
+    - `uno/core/security.py`: `@functools.lru_cache` su `blacklisted_dirs()`.
+    - `uno/daemon/notifications.py`: firma `_wpn_signature` (mtime+size DB/WAL) per saltare copie inutili e `continue` invece di `return` su errori transitori.
+    - Pulizia codice morto e doc: rimossi metodi tool-history inutilizzati in `uno/llm/history.py`; aggiornati `uno/llm/pensa.py`, `uno/llm/live.py`, `uno/config.py` e `README.md`.
 - Suite di test migrata a `pytest` in `tests/` (`conftest.py` con isolamento automatico di stato, log e `tmp_path`), rimossi i vecchi `uno/**/test_*.py` e aggiunti test offline per `uno/daemon/` (`context_watcher`, `file_watcher`, `notifications`), `uno/tools/dispatcher.py`, `uno/llm/live.py`, `uno/audio/tts.py` e `uno/audio/vad.py`:
-  - Suite offline veloce: `uv run pytest -m "not network and not slow" -v` (101 passed, 1 skipped Windows symlink, 3 deselected in ~2.7s; coverage totale 58%).
-  - Test lenti (`uv` + `matplotlib`): `uv run pytest -m slow -v`.
+  - Suite offline veloce: `uv run pytest -m "not network and not slow" -v` (111 passed, 1 skipped Windows symlink, 3 deselected in ~3.6s).
+  - Test lenti (`uv` + `matplotlib`): `uv run pytest -m slow -v` (2 passed in ~38.5s).
   - Test di rete (Edge TTS + SAPI): `uv run pytest -m network -v`.
 
 ## What Worked
@@ -60,3 +68,29 @@ Portare a termine l'evoluzione incrementale di UNO 3.0 su branch `uno-3.0`:
    - `uv run python -m uno.main`
 2. Passare alla **Fase 3** di `docs/uno_3_0/piano_tecnico_modulare.md`:
    - Taint tracking completo e anti-esfiltrazione, mini-popup WYHIWR (`[Conferma]` / `[Consenti sempre]` / `[Annulla]`), terminale `shell.py` 3-Tier (`shell=False`), Dual-LLM `reader.py` (`tools=[]`) e `worker.py` asincrono.
+
+## Toppe e debiti del percorso Live, da sistemare bene (03/12/2026)
+
+### Introdotte oggi (upgrade a gemini-4-live)
+1. **Risposte dei tool in blocco** (`_rispondi`): il tool veloce aspetta il lento. Obiettivo: ogni risultato appena pronto, senza dati inventati ne' risposta ripetuta (idee: `scheduling=SILENT` sui primi, solo in `minimal`; oppure attesa massima e poi si manda quello che c'e'). Uno a uno senza altro dava risposta doppia e dati inventati.
+2. **`LIVE_THINKING = "minimal"`**: aggira le tool call che con `low`/superiori non arrivano (lato server). Riprovare piu' avanti.
+3. **`_MAX_IN_PROGRESS` = 90 s**: controllato solo quando arriva un `turn_complete`; se il server tace scatta prima il timeout di 40 s.
+4. **`_PAUSA_GRUPPO` = 0,3 s**: soglia scelta a mano.
+5. **`history_config`** escluso controllando il nome del modello (idem `thinking_config`).
+6. **`IDLE`** col thinking provato dal vivo solo senza tool; non sempre il server lo manda.
+
+### Gia' presenti (trovate rileggendo il codice, non riprodotte)
+7. **Timeout 40 s** (`_ATTESA_PRIMO_AUDIO`) piu' corto di `pensaci_bene` (DeepSeek ha 90 s, poi Hydrogen): un ragionamento lungo fa perdere il turno.
+8. **Annullare un tool non lo ferma**: `to_thread` continua dopo barge-in/cancellazione, effetti collaterali compresi.
+9. **Invio risposta tool fallito** (o sessione chiusa nel frattempo): il turno resta appeso fino al timeout.
+10. **`chiudi_se_inattivo`** non guarda il lock del turno: un turno piu' lungo di 180 s verrebbe chiuso a meta'.
+11. **Riconnessione** solo prima dell'invio: se la sessione cade a meta' di un turno in streaming l'utente deve ripetere.
+12. **Sicurezza, taint**: `turno_tainted` si azzera a ogni turno ma il contenuto non fidato (web, schermo) resta nel contesto della sessione (Fase 3).
+13. **Log `LATENZA` falsato in streaming**: `fine_parlato`/`stt` vengono presi quando arriva il primo audio (`orchestrator.py`).
+14. **Battute d'attesa** salvate per voce e frase, non per modello: restano quelle generate col modello precedente.
+15. **Memoria** nel `system_instruction` fissata all'apertura: le novita' entrano solo con una sessione nuova.
+16. **Tool `pc`/schermo** (frame inviato in sessione) mai provato su gemini-4-live.
+
+### Testi superati
+17. Docstring di `live.py`, `README.md` e il commento di `LiveGiu` parlano ancora del motore "classico" e di `MOTORE_VOCE`, che non esistono piu'.
+18. `README.md` e docstring di `pensa.py` dicono Hydrogen poi DeepSeek; il codice fa il contrario.

@@ -19,21 +19,21 @@ LOG_FILE_TOOLS = os.path.join(LOG_DIR, "tool_e_comandi.log")          # solo chi
 LOG_MAX_BYTES = 5 * 1024 * 1024       # dimensione massima di un file di log prima della rotazione
 LOG_BACKUP_COUNT = 3                  # quanti file ruotati tenere in archivio
 
-# --- LLM: Gemini 3.8 Live (voce + tool calling) + DeepSeek V4.1 Flash (ragionamento/testo) ---
+# --- LLM: Gemini 4 Live (voce + tool calling) + DeepSeek V4.1 Flash (ragionamento/testo) ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")  # opzionale, tenuto solo per redactor log
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # 'deepseek-flash' = DeepSeek-V4.1-Flash (~200 tk/s)
 DEEPSEEK_MODEL = "deepseek-flash"
 
-# --- Motore voce: Gemini 3.8 Live (unico motore vocale di UNO 3.0) ---
+# --- Motore voce: Gemini 4 Live (unico motore vocale di UNO 3.0) ---
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-LIVE_MODEL = "gemini-3.8-live"        # -extended-thinking annuncia i tool ma non li chiama (banco 13/11/2026)
-LIVE_THINKING = "low"                 # solo per i modelli -extended-thinking
+LIVE_MODEL = "gemini-4-live"
+# Livelli supportati su gemini-4-live: "minimal", "low", "medium", "high" (o None/"" per omettere thinking_config).
+# "low" è il compromesso iniziale bilanciato tra latenza sub-secondo, tool calling affidabile e ragionamento.
+LIVE_THINKING = "low"
 LIVE_VOCE = "Aoede"                   # voci di Google: Aoede, Kore, Leda, Zephyr...
 LIVE_STORIA_MESSAGGI = 12             # turni di history passati a una sessione nuova
 # Tool 'pensaci_bene': delegazione automatica a DeepSeek 4.1 Flash (thinking) con fallback Hydrogen.
@@ -42,28 +42,9 @@ PENSA_LIVELLO = "medium"              # low, medium, high, xhigh
 PENSA_MAX_GIORNO = 20                 # chiamate a Hydrogen al giorno (fallback gratuito)
 PENSA_DEEPSEEK_MAX_GIORNO = 40        # chiamate giornaliere a DeepSeek col ragionamento
 
-LLM_TEMPERATURE = 0.3                 # a 0,7 inventava orari di treni e chimica; a 0,3 no, e il tono regge (banco 27/10/2026)
-LLM_TOP_P = 0.85
-LLM_MAX_TOKENS = 1024
 MAX_HISTORY_TURNS = 6                 # quanti turni di conversazione tenere in memoria
 # Tetto d'attesa per chiamata: un assistente vocale non puo' stare zitto 30s.
-# I timeout non vengono ritentati (vedi _create_completion), quindi questo e'
-# anche il silenzio massimo. 20s lascia respiro ai modelli con reasoning alto.
 REQUEST_TIMEOUT = 20
-MAX_RETRIES = 2                       # tentativi per errori non di timeout (rete, 5xx, ecc.)
-MAX_TOOL_HOPS = 4                     # massimo di round trip tool-calling in una singola risposta
-
-# Chunking dello stream LLM verso il TTS. Edge sintetizza ogni chunk da solo e
-# ne chiude l'intonazione: ogni taglio suona come un punto. Quindi:
-# - il PRIMO chunk si chiude a fine frase (>= TTS_MIN_SENTENCE_CHARS) oppure, se
-#   la frase e' lunga, su virgola/due punti (>= TTS_FIRST_SOFT_BREAK_CHARS): serve
-#   solo ad anticipare il primo audio;
-# - i successivi solo a fine frase, unendo le frasi brevi fino a TTS_MIN_CHUNK_CHARS.
-# Un confine vale solo se la punteggiatura e' seguita da spazio (3,14 e 2.300 non
-# si spezzano). Soglie da regolare a orecchio.
-TTS_MIN_SENTENCE_CHARS = 15
-TTS_FIRST_SOFT_BREAK_CHARS = 50          # 80 -> 50 il 27/10/2026: prima frase ~0,1 s prima, taglio quasi sempre sui due punti
-TTS_MIN_CHUNK_CHARS = 60
 
 # --- Audio: VAD (locale) ---
 SAMPLE_RATE = 16000
@@ -102,7 +83,6 @@ EARCON_VOLUME = 0.25                  # suoni di interfaccia (0-1), rispetto all
 MAX_TOOL_OUTPUT_CHARS = 3000          # troncamento dell'output di un tool prima di rientrare nel prompt
 LEGGI_PAGINA_MAX_CHARS = 12000        # una pagina intera: ~3.000 token, spiccioli anche su DeepSeek
 SLOW_TOOLS = {"search_web", "leggi_pagina", "wolfram_alpha", "python", "pc"}  # segnalati come "in corso" in UI
-TOOL_PARALLELI = {"search_web", "leggi_pagina", "get_weather", "wolfram_alpha", "calculate"}  # sola lettura: si possono eseguire insieme
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 

@@ -32,11 +32,10 @@ def _log_latency():
 
 
 def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
-    """earcon -> ascolto (VAD streaming o blocco) -> Gemini 3.8 Live."""
-    state.stop_event.clear()
-    tts.drain_pending()
-
+    """earcon -> ascolto (VAD streaming o blocco) -> Gemini 4 Live."""
     with state.processing_lock:
+        state.stop_event.clear()
+        tts.drain_pending()
         state.timing.clear()
         speech_enqueued = False
         try:

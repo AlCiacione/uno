@@ -33,7 +33,7 @@ dallo stesso cervello e condivide la stessa conversazione.
 
 ## Motori voce
 
-- **live** (predefinito): Gemini Live con il modello `gemini-3.8-live` e la
+- **live** (predefinito): Gemini Live con il modello `gemini-4-live` e la
   voce `Aoede`. La sessione resta aperta fra un turno e l'altro e si riapre da
   sola se cade. Richiede `GEMINI_API_KEY`.
 - **classico**: Whisper large-v3-turbo su Groq per la trascrizione; LLM

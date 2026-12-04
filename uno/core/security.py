@@ -306,9 +306,8 @@ def classify_shell_command(argv: list[str], tainted: bool = False) -> ShellDecis
         rest = low_args[1:]
         if sub in _GIT_READONLY_SUBS and not any(
             r in _GIT_WRITE_FLAGS or r.startswith(("--output=", "--git-dir=", "--work-tree="))
-            or r == "-D" or r == "-M"
             for r in rest
-        ) and not any(a in ("-D", "-M") for a in argv[2:]):
+        ):
             return ShellDecision(tier=0, allowed=True, needs_wyhiwr=False, reason="git read-only (Tier 0)")
     elif bin_name == "winget" and low_args:
         sub = low_args[0]

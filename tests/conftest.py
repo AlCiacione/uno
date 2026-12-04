@@ -54,7 +54,6 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SHELL_ALLOW_FILE", str(tmp_path / "shell_allow.json"))
     if "network" not in request.keywords:
         monkeypatch.setattr(providers, "deepseek", None)
-        monkeypatch.setattr(providers, "groq", None)
     saved = {
         "pc_state": state.pc_state,
         "phase": state.phase,

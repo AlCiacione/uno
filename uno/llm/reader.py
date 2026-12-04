@@ -1,8 +1,6 @@
-"""Dual-LLM Lettore Isolato (tools=[]): riassume input esterni non fidati senza poter eseguire tool."""
+"""Dual-LLM Lettore Isolato (nessun tool): riassume input esterni non fidati senza poter eseguire tool."""
 from .. import config, providers
 from ..logging_setup import tools_logger
-
-READER_TOOLS: list = []
 
 _SYSTEM_READER = (
     "Sei un lettore isolato di dati esterni non fidati. "
@@ -18,7 +16,7 @@ def riassumi_non_fidato(
     fonte: str = "esterno",
     max_chars: int | None = None,
 ) -> str:
-    """Riassume 'testo' esterno usando un modello privo di tool (tools=[]).
+    """Riassume 'testo' esterno usando un modello privo di tool (nessun tool).
     In caso di assenza provider o errore, degrada pulitamente al testo troncato."""
     limite = max_chars or config.MAX_TOOL_OUTPUT_CHARS
     testo = str(testo or "").strip()
@@ -41,7 +39,6 @@ def riassumi_non_fidato(
                 {"role": "system", "content": _SYSTEM_READER},
                 {"role": "user", "content": prompt_utente},
             ],
-            tools=list(READER_TOOLS),
             temperature=0.1,
             max_tokens=500,
             extra_body={"thinking": {"type": "disabled"}},

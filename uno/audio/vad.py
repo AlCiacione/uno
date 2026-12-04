@@ -27,12 +27,29 @@ _vad = ort.InferenceSession(
     providers=["CPUExecutionProvider"],
 )
 _vad_sr = np.array(config.SAMPLE_RATE, dtype=np.int64)
-_vad_state = np.zeros((2, 1, 128), dtype=np.float32)
-_vad_ctx = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
 
-# Stato Silero VAD separato per il monitoraggio barge-in durante SPEAKING.
-_barge_state = np.zeros((2, 1, 128), dtype=np.float32)
-_barge_ctx = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
+
+class _Silero:
+    """Stato ricorrente + contesto di Silero VAD per un flusso audio."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.stato = np.zeros((2, 1, 128), dtype=np.float32)
+        self.ctx = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
+
+    def score(self, chunk):
+        """Probabilita' di parlato (0-1) di un blocco da 512 campioni float32."""
+        x = np.concatenate([self.ctx, chunk.reshape(1, -1)], axis=1)
+        out, self.stato = _vad.run(None, {"input": x, "state": self.stato, "sr": _vad_sr})
+        self.ctx = x[:, -_VAD_CONTEXT:]
+        return float(out[0, 0])
+
+
+# Flussi separati: frase dell'utente e monitoraggio barge-in durante SPEAKING.
+_ascolto, _barge = _Silero(), _Silero()
+_vad_reset, _vad_score, _barge_vad_score = _ascolto.reset, _ascolto.score, _barge.score
 _barge_buf = np.zeros(0, dtype=np.float32)
 _barge_hits = 0
 
@@ -47,38 +64,12 @@ _proc_stop = threading.Event()
 _proc_thread: threading.Thread | None = None
 
 
-def _vad_reset():
-    """Azzera stato ricorrente e contesto della registrazione principale."""
-    global _vad_state, _vad_ctx
-    _vad_state = np.zeros((2, 1, 128), dtype=np.float32)
-    _vad_ctx = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
-
-
 def _barge_reset():
     """Azzera stato del rilevatore barge-in post-AEC."""
-    global _barge_state, _barge_ctx, _barge_buf, _barge_hits
-    _barge_state = np.zeros((2, 1, 128), dtype=np.float32)
-    _barge_ctx = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
+    global _barge_buf, _barge_hits
+    _barge.reset()
     _barge_buf = np.zeros(0, dtype=np.float32)
     _barge_hits = 0
-
-
-def _vad_score(chunk):
-    """Probabilita' di parlato (0-1) di un blocco da 512 campioni float32."""
-    global _vad_state, _vad_ctx
-    x = np.concatenate([_vad_ctx, chunk.reshape(1, -1)], axis=1)
-    out, _vad_state = _vad.run(None, {"input": x, "state": _vad_state, "sr": _vad_sr})
-    _vad_ctx = x[:, -_VAD_CONTEXT:]
-    return float(out[0, 0])
-
-
-def _barge_vad_score(chunk):
-    """Probabilita' di parlato (0-1) dedicata al barge-in durante SPEAKING."""
-    global _barge_state, _barge_ctx
-    x = np.concatenate([_barge_ctx, chunk.reshape(1, -1)], axis=1)
-    out, _barge_state = _vad.run(None, {"input": x, "state": _barge_state, "sr": _vad_sr})
-    _barge_ctx = x[:, -_VAD_CONTEXT:]
-    return float(out[0, 0])
 
 
 def get_wakeword_detector() -> WakeWordDetector | None:
@@ -216,55 +207,6 @@ def stop_audio_stream():
     _proc_thread = None
     if t is not None and t.is_alive():
         t.join(timeout=1.0)
-
-
-def record_with_vad(
-    silence_duration=config.VAD_SILENCE_DURATION,
-    max_wait_seconds=config.RECORD_MAX_WAIT_SECONDS,
-):
-    """Registra fino a 'silence_duration' di silenzio dopo l'inizio parola."""
-    _vad_reset()
-    recorded_frames, pre_buffer, is_speaking, silence_chunks = [], deque(maxlen=5), False, 0
-    chunks_for_silence = int((config.SAMPLE_RATE / 512) * silence_duration)
-    start_time = time.time()
-
-    while not state.audio_queue.empty():
-        try:
-            state.audio_queue.get_nowait()
-        except queue.Empty:
-            break
-
-    _capturing.set()
-    while not state.stop_event.is_set():
-        if not is_speaking and (time.time() - start_time) > max_wait_seconds:
-            break
-        try:
-            chunk = state.audio_queue.get(timeout=3.0)
-        except queue.Empty:
-            break
-        score = _vad_score(chunk)
-        if score > config.VAD_CONFIDENCE_THRESHOLD:
-            if not is_speaking:
-                is_speaking = True
-                recorded_frames.extend(pre_buffer)
-                pre_buffer.clear()
-            silence_chunks = 0
-            recorded_frames.append(chunk)
-        else:
-            if is_speaking:
-                silence_chunks += 1
-                recorded_frames.append(chunk)
-                if silence_chunks > chunks_for_silence:
-                    if chunks_for_silence > 0:
-                        recorded_frames = recorded_frames[:-chunks_for_silence]
-                    break
-            else:
-                pre_buffer.append(chunk)
-    _capturing.clear()
-
-    if recorded_frames:
-        return np.concatenate(recorded_frames, axis=0).flatten()
-    return np.array([], dtype=np.float32)
 
 
 def stream_utterance_with_vad(

@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from datetime import date
 import subprocess
 import threading
-import time
 import uuid
 
 from .. import config
@@ -17,10 +16,8 @@ class WorkerJob:
     task_id: str
     label: str
     status: str  # "running" | "done" | "error" | "timeout" | "cancelled"
-    started_at: float
     done_event: threading.Event
     output: str = ""
-    returncode: int | None = None
     proc: subprocess.Popen | None = None
 
 
@@ -86,16 +83,6 @@ class BackgroundWorker:
             return f"Bloccato: {err}"
 
         timeout_s = float(timeout if timeout is not None else config.SHELL_TIMEOUT)
-        wait_s = 0.0 if background else float(fast_wait if fast_wait is not None else config.WORKER_FAST_WAIT_SECONDS)
-        task_id = uuid.uuid4().hex[:8]
-        lbl = label or " ".join(argv[:3])
-        job = WorkerJob(
-            task_id=task_id,
-            label=lbl,
-            status="running",
-            started_at=time.monotonic(),
-            done_event=threading.Event(),
-        )
         try:
             proc = subprocess.Popen(
                 argv,
@@ -109,103 +96,73 @@ class BackgroundWorker:
                 errors="replace",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            job.proc = proc
         except Exception as e:
             return f"Errore avvio comando: {security.redact_text(str(e))}"
 
-        with self._lock:
-            self._jobs[task_id] = job
-            if len(self._jobs) > 50:
-                done_ids = [k for k, v in self._jobs.items() if v.status != "running"]
-                for k in done_ids[:-30]:
-                    self._jobs.pop(k, None)
-
-        bg_notified = threading.Event()
-
-        def _monitor():
+        def _attendi():
             try:
                 stdout, stderr = proc.communicate(timeout=timeout_s)
-                rc = proc.returncode
-                raw = ((stdout or "") + (f"\n[STDERR]\n{stderr[-1000:]}" if rc and stderr else "")).strip()
-                redacted = security.redact_text(raw)[:config.MAX_TOOL_OUTPUT_CHARS]
-                with self._lock:
-                    if job.status != "cancelled":
-                        job.returncode = rc
-                        job.output = redacted or f"Terminato (codice {rc})."
-                        job.status = "done" if rc == 0 else "error"
             except subprocess.TimeoutExpired:
                 try:
                     proc.kill()
                     proc.communicate(timeout=2)
                 except Exception:
                     pass
-                with self._lock:
-                    if job.status != "cancelled":
-                        job.status = "timeout"
-                        job.output = f"Comando interrotto dopo {int(timeout_s)} secondi."
-            except Exception as e:
-                with self._lock:
-                    if job.status != "cancelled":
-                        job.status = "error"
-                        job.output = security.redact_text(str(e))
-            finally:
-                job.done_event.set()
-                tools_logger.info(f"[WORKER] {job.task_id} ({job.label}) -> {job.status}")
-                if bg_notified.is_set():
-                    self._emit_result(job)
+                return "timeout", f"Comando interrotto dopo {int(timeout_s)} secondi."
+            rc = proc.returncode
+            raw = ((stdout or "") + (f"\n[STDERR]\n{stderr[-1000:]}" if rc and stderr else "")).strip()
+            redacted = security.redact_text(raw)[:config.MAX_TOOL_OUTPUT_CHARS]
+            return "done" if rc == 0 else "error", redacted or f"Terminato (codice {rc})."
 
-        threading.Thread(target=_monitor, daemon=True, name=f"uno-worker-{task_id}").start()
-
-        if wait_s > 0 and job.done_event.wait(timeout=wait_s):
-            return job.output
-
-        bg_notified.set()
-        if job.done_event.is_set():
-            return job.output
-        return f"Operazione avviata in background (id={task_id}). Ti avviso appena finisce."
+        return self._avvia(label or " ".join(argv[:3]), _attendi, fast_wait, background, proc)
 
     def run_callable(self, label: str, fn, *, fast_wait: float | None = None, background: bool = False) -> str:
         """Esegue un callable lento nel worker (usato da python background)."""
         err = self._check_and_reserve()
         if err:
             return f"Bloccato: {err}"
+
+        def _chiama():
+            res = str(fn() or "Completato.")
+            return "done", security.redact_text(res)[:config.MAX_TOOL_OUTPUT_CHARS]
+
+        return self._avvia(label, _chiama, fast_wait, background)
+
+    def _avvia(self, label, lavoro, fast_wait, background, proc=None) -> str:
+        """Esegue lavoro() -> (status, output) in un thread; inline se finisce entro fast_wait."""
         wait_s = 0.0 if background else float(fast_wait if fast_wait is not None else config.WORKER_FAST_WAIT_SECONDS)
-        task_id = uuid.uuid4().hex[:8]
-        job = WorkerJob(
-            task_id=task_id,
-            label=label,
-            status="running",
-            started_at=time.monotonic(),
-            done_event=threading.Event(),
-        )
+        job = WorkerJob(task_id=uuid.uuid4().hex[:8], label=label, status="running",
+                        done_event=threading.Event(), proc=proc)
         with self._lock:
-            self._jobs[task_id] = job
+            self._jobs[job.task_id] = job
+            if len(self._jobs) > 50:
+                done_ids = [k for k, v in self._jobs.items() if v.status != "running"]
+                for k in done_ids[:-30]:
+                    self._jobs.pop(k, None)
         bg_notified = threading.Event()
 
         def _monitor():
             try:
-                res = str(fn() or "Completato.")
-                with self._lock:
-                    if job.status != "cancelled":
-                        job.output = security.redact_text(res)[:config.MAX_TOOL_OUTPUT_CHARS]
-                        job.status = "done"
+                status, output = lavoro()
             except Exception as e:
+                status, output = "error", security.redact_text(str(e))
+            try:
                 with self._lock:
                     if job.status != "cancelled":
-                        job.status = "error"
-                        job.output = security.redact_text(str(e))
+                        job.status, job.output = status, output
             finally:
                 job.done_event.set()
+                tools_logger.info(f"[WORKER] {job.task_id} ({job.label}) -> {job.status}")
                 if bg_notified.is_set():
                     self._emit_result(job)
 
-        threading.Thread(target=_monitor, daemon=True, name=f"uno-worker-{task_id}").start()
+        threading.Thread(target=_monitor, daemon=True, name=f"uno-worker-{job.task_id}").start()
         if wait_s > 0 and job.done_event.wait(timeout=wait_s):
             return job.output
         bg_notified.set()
         if job.done_event.is_set():
             return job.output
-        return f"Operazione avviata in background (id={task_id}). Ti avviso appena finisce."
+        return f"Operazione avviata in background (id={job.task_id}). Ti avviso appena finisce."
 
     def status(self, task_id: str = "") -> str:
         tid = (task_id or "").strip()

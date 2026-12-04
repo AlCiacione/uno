@@ -126,18 +126,18 @@ def _weather(city, bucket):
     d = resp.json()
     cur, h, day = d["current"], d["hourly"], d["daily"]
     righe = [f"Meteo a {resolved_name}. Adesso ({cur['time'][11:16]}): {cur['temperature_2m']:.0f} gradi, "
-             f"percepiti {cur['apparent_temperature']:.0f}, {_cielo(cur['weather_code'])}, "
+             f"percepiti {cur['apparent_temperature']:.0f}, {_CIELO.get(cur['weather_code'], 'cielo variabile')}, "
              f"vento {cur['wind_speed_10m']:.0f} km/h."]
     # Prossime 12 ore, ogni 3: copre "stasera" senza gonfiare il prompt.
     i0 = next((i for i, t in enumerate(h["time"]) if t > cur["time"]), len(h["time"]))
-    prossime = [f"{h['time'][i][11:16]} {h['temperature_2m'][i]:.0f} gradi, {_cielo(h['weather_code'][i])}, "
+    prossime = [f"{h['time'][i][11:16]} {h['temperature_2m'][i]:.0f} gradi, {_CIELO.get(h['weather_code'][i], 'cielo variabile')}, "
                 f"pioggia {h['precipitation_probability'][i]}%" for i in range(i0 + 2, min(i0 + 14, len(h["time"])), 3)]
     if prossime:
         righe.append("Prossime ore: " + "; ".join(prossime) + ".")
     giorni = ["oggi", "domani", "dopodomani"]
     righe.append("Giorni: " + "; ".join(
         f"{giorni[i]} minima {day['temperature_2m_min'][i]:.0f}, massima {day['temperature_2m_max'][i]:.0f}, "
-        f"{_cielo(day['weather_code'][i])}, pioggia fino al {day['precipitation_probability_max'][i]}%"
+        f"{_CIELO.get(day['weather_code'][i], 'cielo variabile')}, pioggia fino al {day['precipitation_probability_max'][i]}%"
         for i in range(min(3, len(day["time"])))) + ".")
     return " ".join(righe)
 
@@ -149,11 +149,6 @@ _CIELO = {0: "sereno", 1: "quasi sereno", 2: "poco nuvoloso", 3: "coperto", 45: 
           75: "neve forte", 77: "nevischio", 80: "rovesci deboli", 81: "rovesci", 82: "rovesci violenti",
           85: "rovesci di neve", 86: "rovesci di neve", 95: "temporale", 96: "temporale con grandine",
           99: "temporale con grandine"}
-
-
-def _cielo(codice):
-    """Descrizione del codice WMO; 'cielo variabile' se sconosciuto o mancante."""
-    return _CIELO.get(codice, "cielo variabile")
 
 
 def get_weather(city):
@@ -187,13 +182,18 @@ def search_web(query):
         return f"Errore ricerca web: {e}"
 
 
+def _url_http(url):
+    """URL normalizzato (https se manca lo schema), o None se non valido."""
+    if not re.match(r'^https?://', url, re.IGNORECASE):
+        url = "https://" + url
+    return url if re.match(r'^https?://[^\s"<>]+$', url, re.IGNORECASE) else None
+
+
 def leggi_pagina(url, domanda=""):
     """Tool LLM: testo di una pagina web via Tavily Extract, come dati non fidati.
     Con 'domanda' Tavily restituisce solo i passaggi pertinenti invece della pagina intera."""
-    url = (url or "").strip()
-    if not re.match(r'^https?://', url, re.IGNORECASE):
-        url = "https://" + url
-    if not re.match(r'^https?://[^\s"<>]+$', url, re.IGNORECASE):
+    url = _url_http((url or "").strip())
+    if url is None:
         return "Errore: URL non valido."
     if not config.TAVILY_API_KEY:
         return "Errore: Chiave API Tavily non configurata (TAVILY_API_KEY)."
@@ -255,9 +255,8 @@ def open_url(url):
     url = (url or "").strip()
     if not url:
         return "Errore: URL mancante."
-    if not re.match(r'^https?://', url, re.IGNORECASE):
-        url = "https://" + url
-    if not re.match(r'^https?://[^\s"<>]+$', url, re.IGNORECASE):
+    url = _url_http(url)
+    if url is None:
         return "Errore: URL non valido."
     try:
         webbrowser.open(url)
@@ -458,8 +457,7 @@ def _schermo(domanda):
     data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()
     try:
         from .. import providers
-        groq = config.VISION_PROVIDER == "groq"
-        client = providers.groq if groq else providers.deepseek
+        client = providers.deepseek
         if client is None:
             return "Errore: provider vision non configurato."
         # Risposta breve in testo semplice: la rielabora l'LLM principale e ogni
@@ -470,8 +468,7 @@ def _schermo(domanda):
             model=config.VISION_MODEL, max_tokens=200,
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": richiesta},
-                {"type": "image_url", "image_url": {"url": data_url}}]}],
-            extra_body={"reasoning_format": "hidden"} if groq else None)
+                {"type": "image_url", "image_url": {"url": data_url}}]}])
         testo = (resp.choices[0].message.content or "").strip()
     except Exception as e:
         return f"Errore analisi schermo: {e}"

@@ -1,4 +1,4 @@
-"""Dispatcher unico dei tool per UNO 3.0 (usato da Gemini Live e pronto per plugin MCP)."""
+"""Dispatcher unico dei tool per UNO 3.0 (usato da Gemini Live)."""
 from dataclasses import dataclass
 import json
 
@@ -7,7 +7,7 @@ from ..audio import earcon
 from ..core import security, state
 from ..logging_setup import tools_logger
 from .file_e_python import _chiedi
-from .tools import AVAILABLE_TOOLS, TOOLS_SCHEMA
+from .tools import AVAILABLE_TOOLS
 
 
 @dataclass(frozen=True)
@@ -36,27 +36,6 @@ TOOL_METADATA: dict[str, ToolMeta] = {
     "shell": ToolMeta(),  # 3-Tier gestito internamente da shell.py
     "pc": ToolMeta(),     # appunti/schermo impostano taint internamente
 }
-
-_EXTRA_SECRETS = tuple(
-    v for v in (
-        config.GROQ_API_KEY,
-        config.DEEPSEEK_API_KEY,
-        config.GEMINI_API_KEY,
-        config.TAVILY_API_KEY,
-        config.WOLFRAM_APP_ID,
-    )
-    if isinstance(v, str) and v
-)
-
-
-def register_tool(name: str, fn, schema: dict, meta: ToolMeta | None = None) -> None:
-    """Registra dinamicamente un tool (es. da server MCP) con metadati conservativi di default."""
-    AVAILABLE_TOOLS[name] = fn
-    TOOL_METADATA[name] = meta if meta is not None else ToolMeta(
-        reads_untrusted=True, mutates_system=True, outbound_network=True
-    )
-    TOOLS_SCHEMA[:] = [s for s in TOOLS_SCHEMA if s.get("function", {}).get("name") != name]
-    TOOLS_SCHEMA.append(schema)
 
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 
@@ -127,13 +106,7 @@ def parse_tool_args(raw_args):
     return raw_args if isinstance(raw_args, dict) else {}
 
 
-def _outbound_payload_text(fn_name: str, fn_args: dict) -> str:
-    if fn_name == "search_web":
-        return str(fn_args.get("query") or "")
-    if fn_name == "leggi_pagina":
-        return " ".join(str(x) for x in (fn_args.get("url") or "", fn_args.get("domanda") or "") if x)
-    if fn_name == "wolfram_alpha":
-        return str(fn_args.get("query") or "")
+def _outbound_payload_text(fn_args: dict) -> str:
     return " ".join(str(v) for v in fn_args.values() if isinstance(v, str))
 
 
@@ -177,9 +150,9 @@ def esegui_tool_strutturato(tc) -> dict:
 
     if state.turno_tainted and meta.outbound_network and fn_name != "open_url":
         ok_out, reason = security.check_outbound_allowed(
-            _outbound_payload_text(fn_name, fn_args),
+            _outbound_payload_text(fn_args),
             local_snippets=state.session_read_snippets,
-            extra_secrets=_EXTRA_SECRETS,
+            extra_secrets=config.SECRETS,
             tainted=True,
             outbound_count=state.tainted_outbound_count,
         )
@@ -209,8 +182,3 @@ def esegui_tool_strutturato(tc) -> dict:
     tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
     status, retryable = _classify_status(tool_result)
     return {"status": status, "retryable": retryable, "result": tool_result}
-
-
-def esegui_tool(tc):
-    """Una tool_call -> testo del risultato (mai un errore Python nudo verso il modello)."""
-    return esegui_tool_strutturato(tc)["result"]

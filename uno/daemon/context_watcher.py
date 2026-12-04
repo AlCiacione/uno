@@ -1,5 +1,5 @@
-"""Watcher locale di contesto Windows (0 token): finestra attiva, fullscreen,
-microfono occupato da altri processi, idle utente e anomalie risorse sostenute."""
+"""Watcher locale di contesto Windows (0 token): fullscreen, microfono occupato
+da altri processi e anomalie risorse sostenute."""
 import asyncio
 import ctypes
 from ctypes import wintypes
@@ -16,11 +16,6 @@ from ..core import state
 from ..core.events import Priority
 from ..logging_setup import logger
 
-_SENSITIVE_PROCESSES = {
-    "keepass", "keepassxc", "bitwarden", "1password",
-    "dashlane", "lastpass", "enpass",
-}
-_PRIVATE_KEYWORDS = ("inprivate", "incognito", "navigazione in incognito", "private browsing")
 _SHELL_PROCESSES = {"explorer.exe", "progman", "workerw", "shellexperiencehost.exe"}
 
 
@@ -42,22 +37,10 @@ class _MONITORINFO(ctypes.Structure):
     ]
 
 
-class _LASTINPUTINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.UINT),
-        ("dwTime", wintypes.DWORD),
-    ]
-
-
 _user32 = ctypes.windll.user32
-_kernel32 = ctypes.windll.kernel32
 
 _user32.GetForegroundWindow.argtypes = []
 _user32.GetForegroundWindow.restype = wintypes.HWND
-_user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-_user32.GetWindowTextLengthW.restype = ctypes.c_int
-_user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-_user32.GetWindowTextW.restype = ctypes.c_int
 _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
@@ -66,29 +49,13 @@ _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _user32.MonitorFromWindow.restype = ctypes.c_void_p
 _user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
 _user32.GetMonitorInfoW.restype = wintypes.BOOL
-_user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
-_user32.GetLastInputInfo.restype = wintypes.BOOL
-_kernel32.GetTickCount64.argtypes = []
-_kernel32.GetTickCount64.restype = ctypes.c_uint64
 
 
-def sanitize_window_title(title: str, process_name: str = "") -> str:
-    """Maschera in RAM titoli di password manager o finestre private."""
-    proc_base = os.path.splitext((process_name or "").strip().lower())[0]
-    if proc_base in _SENSITIVE_PROCESSES:
-        return "[privato]"
-    clean = " ".join((title or "").split())
-    low = clean.lower()
-    if any(kw in low for kw in _PRIVATE_KEYWORDS):
-        return "[privato]"
-    return clean[:120]
-
-
-def _get_foreground_info() -> tuple[str, str, bool]:
-    """Ritorna (process_name, sanitized_title, is_fullscreen)."""
+def _is_foreground_fullscreen() -> bool:
+    """True se la finestra in primo piano (shell esclusa) copre tutto il monitor."""
     hwnd = _user32.GetForegroundWindow()
     if not hwnd:
-        return "", "", False
+        return False
 
     pid = wintypes.DWORD(0)
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -98,14 +65,6 @@ def _get_foreground_info() -> tuple[str, str, bool]:
             proc_name = psutil.Process(pid.value).name()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             proc_name = ""
-
-    length = _user32.GetWindowTextLengthW(hwnd)
-    title = ""
-    if length > 0:
-        buf = ctypes.create_unicode_buffer(length + 1)
-        _user32.GetWindowTextW(hwnd, buf, length + 1)
-        title = buf.value
-    safe_title = sanitize_window_title(title, proc_name)
 
     is_fs = False
     if proc_name.lower() not in _SHELL_PROCESSES:
@@ -125,17 +84,7 @@ def _get_foreground_info() -> tuple[str, str, bool]:
                     ):
                         is_fs = True
 
-    return proc_name, safe_title, is_fs
-
-
-def _get_idle_seconds() -> float:
-    lii = _LASTINPUTINFO()
-    lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
-    if not _user32.GetLastInputInfo(ctypes.byref(lii)):
-        return 0.0
-    tick = _kernel32.GetTickCount64()
-    elapsed_ms = (tick - lii.dwTime) & 0xFFFFFFFF
-    return max(0.0, elapsed_ms / 1000.0)
+    return is_fs
 
 
 def _is_self_mic_entry(subkey_name: str) -> bool:
@@ -183,19 +132,10 @@ def _is_mic_in_use_by_others() -> bool:
 
 def snapshot_pc_state() -> state.PCState:
     """Raccoglie uno snapshot locale sincrono dello stato del PC (0 token)."""
-    proc, title, is_fs = _get_foreground_info()
-    ram_pct = float(psutil.virtual_memory().percent)
-    cpu_pct = float(psutil.cpu_percent(interval=None))
-    idle_s = _get_idle_seconds()
-    mic_others = _is_mic_in_use_by_others()
     return state.PCState(
-        active_window_title=title,
-        active_process=proc,
-        is_fullscreen=is_fs,
-        mic_in_use_by_others=mic_others,
-        cpu_pct=cpu_pct,
-        ram_pct=ram_pct,
-        idle_seconds=idle_s,
+        is_fullscreen=_is_foreground_fullscreen(),
+        mic_in_use_by_others=_is_mic_in_use_by_others(),
+        ram_pct=float(psutil.virtual_memory().percent),
         updated_at=time.monotonic(),
     )
 
@@ -243,7 +183,6 @@ class ContextWatcher:
 
     async def run(self, stop_event: asyncio.Event) -> None:
         logger.info("[DAEMON] ContextWatcher avviato")
-        psutil.cpu_percent(interval=None)
         while not stop_event.is_set():
             try:
                 pc = await asyncio.to_thread(snapshot_pc_state)

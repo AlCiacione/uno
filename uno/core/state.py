@@ -15,13 +15,9 @@ class AgentPhase(str, Enum):
 
 @dataclass
 class PCState:
-    active_window_title: str = ""
-    active_process: str = ""
     is_fullscreen: bool = False
     mic_in_use_by_others: bool = False
-    cpu_pct: float = 0.0
     ram_pct: float = 0.0
-    idle_seconds: float = 0.0
     updated_at: float = 0.0
 
 

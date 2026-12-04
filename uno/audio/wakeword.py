@@ -1,36 +1,13 @@
 """Wake-word locale su onnxruntime puro (catena stile openWakeWord: mel -> embedding -> classifier)."""
 from collections import deque
 import os
-import sys
 import time
-import urllib.request
 
 import numpy as np
 import onnxruntime as ort
 
 from .. import config
 from ..logging_setup import logger
-
-_MEL_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx"
-_EMB_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx"
-_JARVIS_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx"
-
-
-def download_default_models(models_dir: str | None = None) -> str:
-    """Scarica i 3 modelli ONNX base (melspectrogram, embedding, hey_jarvis) in models_dir."""
-    target_dir = models_dir or config.WAKEWORD_MODELS_DIR
-    os.makedirs(target_dir, exist_ok=True)
-    for name, url in (
-        ("melspectrogram.onnx", _MEL_URL),
-        ("embedding_model.onnx", _EMB_URL),
-        ("hey_jarvis_v0.1.onnx", _JARVIS_URL),
-    ):
-        dst = os.path.join(target_dir, name)
-        if not os.path.exists(dst):
-            print(f"Scarico {name}...")
-            urllib.request.urlretrieve(url, dst)
-    return target_dir
-
 
 class WakeWordDetector:
     """Rilevatore locale di wake-word su blocchi da 80 ms (1280 campioni @ 16 kHz)."""
@@ -138,12 +115,3 @@ class WakeWordDetector:
                 self._last_trigger = now
                 triggered = True
         return triggered
-
-
-if __name__ == "__main__":
-    if "--download" in sys.argv:
-        d = download_default_models()
-        print(f"Modelli scaricati in {d}")
-    else:
-        det = WakeWordDetector()
-        print(f"available={det.available} model={det.model_path}")

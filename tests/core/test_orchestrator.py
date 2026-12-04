@@ -1,4 +1,4 @@
-"""Test offline di Fase 1: EventBus, PolicyEngine, Gatekeeper NO_OP e Orchestrator asyncio."""
+"""Test offline di Fase 1: EventBus, PolicyEngine e Orchestrator asyncio."""
 import asyncio
 import threading
 import time
@@ -9,7 +9,7 @@ from uno import config
 from uno.core import state
 from uno.core.events import Event, EventBus, Priority
 from uno.core.orchestrator import Orchestrator
-from uno.core.policy import PolicyEngine, build_pc_snapshot
+from uno.core.policy import PolicyEngine
 
 
 async def test_event_bus_priority_order_and_threadsafe():
@@ -89,25 +89,18 @@ def test_policy_deferred_dedup_stability_and_ttl():
     assert pol.deferred_count() == 0
 
 
-def test_gatekeeper_disabled_by_default_and_rate_limits(tmp_path, monkeypatch):
-    assert config.GATEKEEPER_ENABLED is False
-    gk_file = str(tmp_path / "gatekeeper.json")
-    pol = PolicyEngine(gatekeeper_file=gk_file)
+def test_missing_gemini_key_warns_once_and_does_not_start_conversation(monkeypatch):
+    from uno.core import orchestrator as orch_mod
 
-    assert pol.gatekeeper_can_run(now=100.0) is False
-    assert pol.evaluate_gatekeeper(state.PCState(), call_llm=lambda s: "Ciao", now=100.0) is None
+    detto = []
+    monkeypatch.setattr(config, "GEMINI_API_KEY", None)
+    monkeypatch.setattr(orch_mod.tts, "say", detto.append)
+    orch = Orchestrator(watchers=[])
 
-    monkeypatch.setattr(config, "GATEKEEPER_ENABLED", True)
-    monkeypatch.setattr(config, "GATEKEEPER_MAX_PER_DAY", 2)
-    monkeypatch.setattr(config, "GATEKEEPER_MIN_INTERVAL_SECONDS", 10)
+    orch._handle_hotkey_toggle()
 
-    assert "fullscreen=" in build_pc_snapshot(state.PCState(active_process="Code.exe"))
-    assert pol.evaluate_gatekeeper(state.PCState(), call_llm=lambda s: "NO_OP", now=100.0) is None
-    assert pol.gatekeeper_can_run(now=105.0) is False
-
-    res = pol.evaluate_gatekeeper(state.PCState(), call_llm=lambda s: "Avviso breve.", now=115.0)
-    assert res == "Avviso breve."
-    assert pol.gatekeeper_can_run(now=200.0) is False
+    assert detto == ["Chiave Gemini mancante: impossibile avviare Live."]
+    assert not orch._conversazione.is_set()
 
 
 def test_orchestrator_defers_in_fullscreen_then_speaks_and_shuts_down():
@@ -126,7 +119,6 @@ def test_orchestrator_defers_in_fullscreen_then_speaks_and_shuts_down():
         on_shutdown_hooks=[lambda: hooks_called.append("closed")],
         speak_fn=fake_speak,
         maintenance_interval=0.05,
-        enable_default_watchers=False,
     )
 
     state.pc_state = state.PCState(is_fullscreen=True)

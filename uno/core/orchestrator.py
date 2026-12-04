@@ -6,7 +6,6 @@ import time
 
 from .. import config
 from ..audio import earcon, tts, vad
-from ..audio.pcm import to_pcm16
 from ..daemon.context_watcher import ContextWatcher
 from ..daemon.file_watcher import FileWatcher
 from ..daemon.notifications import NotificationsWatcher
@@ -25,14 +24,13 @@ def _log_latency():
         return f"{t[key] - t['fine_parlato']:.2f}s" if key in t else "n/d"
 
     logger.info(
-        f"LATENZA stt={rel('stt')} primo_chunk_llm={rel('primo_chunk_llm')} "
-        f"primo_audio_live={rel('primo_audio_live')} primo_audio={rel('primo_audio')} "
+        f"LATENZA primo_audio_live={rel('primo_audio_live')} primo_audio={rel('primo_audio')} "
         f"attesa_sintesi_max={t.get('attesa_sintesi_max', 0.0):.2f}s"
     )
 
 
 def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
-    """earcon -> ascolto (VAD streaming o blocco) -> Gemini 4 Live."""
+    """earcon -> ascolto (VAD in streaming) -> Gemini 4 Live."""
     with state.processing_lock:
         tts.wait_idle(timeout=0.5)
         state.stop_event.clear()
@@ -44,73 +42,42 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
             if bip and prebuffer is None:
                 earcon.play("ascolto")
             state.set_status(config.UI_COLOR_LISTEN)
-            if live.disponibile():
-                live.prepara()  # pre-warm on-demand mentre l'utente parla
+            live.prepara()  # pre-warm on-demand mentre l'utente parla
 
-            if config.LIVE_STREAMING_AUDIO and live.disponibile():
-                chunk_q: queue.Queue = queue.Queue()
-                spoke_flag = {"ok": False}
+            chunk_q: queue.Queue = queue.Queue()
+            spoke_flag = {"ok": False}
 
-                def _produce_audio():
-                    try:
-                        spoke_flag["ok"] = vad.stream_utterance_with_vad(
-                            on_chunk=chunk_q.put,
-                            prebuffer=prebuffer,
-                        )
-                        state.timing["fine_parlato"] = time.perf_counter()
-                    finally:
-                        chunk_q.put(None)
-
-                prod = threading.Thread(target=_produce_audio, daemon=True, name="uno-vad-stream")
-                prod.start()
+            def _produce_audio():
                 try:
-                    eventi = live.avvia_stream(chunk_q)
-                    if state.stop_event.is_set():
-                        prod.join(timeout=1.0)
-                        return False
-                    now = time.perf_counter()
-                    state.timing.setdefault("fine_parlato", now)
-                    state.timing["stt"] = state.timing["primo_chunk_llm"] = state.timing["primo_audio_live"] = now
-                    state.phase = state.AgentPhase.SPEAKING
-                    state.set_status(config.UI_COLOR_SPEAK)
-                    state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
-                    speech_enqueued = True
-                    prod.join(timeout=1.0)
-                    return True
-                except live.LiveGiu as e:
-                    prod.join(timeout=1.0)
-                    if not spoke_flag["ok"] or state.stop_event.is_set():
-                        return False
-                    logger.warning(f"[LIVE] turno stream fallito: {e}")
-                    state.set_status(config.UI_COLOR_ERROR)
-                    tts.say("Live non risponde, riprova tra un attimo.")
-                    speech_enqueued = True
-                    return True
+                    spoke_flag["ok"] = vad.stream_utterance_with_vad(
+                        on_chunk=chunk_q.put,
+                        prebuffer=prebuffer,
+                    )
+                    state.timing["fine_parlato"] = time.perf_counter()
+                finally:
+                    chunk_q.put(None)
 
-            audio_array = vad.record_with_vad()
-            state.timing["fine_parlato"] = time.perf_counter()
-
-            if state.stop_event.is_set() or len(audio_array) < config.SAMPLE_RATE * 0.3:
-                return False
-
-            state.phase = state.AgentPhase.THINKING
-            state.set_status(config.UI_COLOR_THINK)
-            if not live.disponibile():
-                state.set_status(config.UI_COLOR_ERROR)
-                tts.say("Chiave Gemini mancante: impossibile avviare Live.")
-                speech_enqueued = True
-                return True
-
+            prod = threading.Thread(target=_produce_audio, daemon=True, name="uno-vad-stream")
+            prod.start()
             try:
-                eventi = live.avvia(audio16=to_pcm16(audio_array))
-                state.timing["stt"] = state.timing["primo_chunk_llm"] = time.perf_counter()
+                eventi = live.avvia_stream(chunk_q)
+                if state.stop_event.is_set():
+                    prod.join(timeout=1.0)
+                    return False
+                now = time.perf_counter()
+                state.timing.setdefault("fine_parlato", now)
+                state.timing["primo_audio_live"] = now
                 state.phase = state.AgentPhase.SPEAKING
                 state.set_status(config.UI_COLOR_SPEAK)
                 state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
                 speech_enqueued = True
+                prod.join(timeout=1.0)
                 return True
             except live.LiveGiu as e:
-                logger.warning(f"[LIVE] turno fallito: {e}")
+                prod.join(timeout=1.0)
+                if not spoke_flag["ok"] or state.stop_event.is_set():
+                    return False
+                logger.warning(f"[LIVE] turno stream fallito: {e}")
                 state.set_status(config.UI_COLOR_ERROR)
                 tts.say("Live non risponde, riprova tra un attimo.")
                 speech_enqueued = True
@@ -131,7 +98,7 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
             state.phase = state.AgentPhase.IDLE
             if state.stop_event.is_set():
                 state.set_status(config.UI_COLOR_IDLE)
-            if "stt" in state.timing:
+            if "primo_audio_live" in state.timing:
                 _log_latency()
     return True
 
@@ -161,7 +128,6 @@ class Orchestrator:
         on_shutdown_hooks: list | None = None,
         speak_fn=None,
         maintenance_interval: float = 1.0,
-        enable_default_watchers: bool = True,
     ):
         self.bus = bus or EventBus()
         self.policy = policy or PolicyEngine()
@@ -169,16 +135,11 @@ class Orchestrator:
         self.speak_fn = speak_fn or _default_proactive_speak
         self.maintenance_interval = maintenance_interval
 
-        if watchers is not None:
-            self.watchers = list(watchers)
-        elif enable_default_watchers:
-            self.watchers = [
-                ContextWatcher(self.bus),
-                NotificationsWatcher(self.bus),
-                FileWatcher(self.bus),
-            ]
-        else:
-            self.watchers = []
+        self.watchers = list(watchers) if watchers is not None else [
+            ContextWatcher(self.bus),
+            NotificationsWatcher(self.bus),
+            FileWatcher(self.bus),
+        ]
 
         self._stop_async: asyncio.Event | None = None
         self._ready = threading.Event()
@@ -221,6 +182,12 @@ class Orchestrator:
                 state.set_status(config.UI_COLOR_IDLE)
 
     def _start_conversa(self, prebuffer=None) -> None:
+        if not live.disponibile():
+            state.stop_event.clear()
+            tts.drain_pending()
+            state.set_status(config.UI_COLOR_ERROR)
+            tts.say("Chiave Gemini mancante: impossibile avviare Live.")
+            return
         self._generazione += 1
         self._conversazione.set()
         threading.Thread(
@@ -347,16 +314,6 @@ class Orchestrator:
 
             if config.LIVE_IDLE_CLOSE_SECONDS > 0:
                 await asyncio.to_thread(live.chiudi_se_inattivo, config.LIVE_IDLE_CLOSE_SECONDS)
-
-            if config.GATEKEEPER_ENABLED and self.policy.gatekeeper_can_run():
-                reply = await asyncio.to_thread(self.policy.evaluate_gatekeeper, state.pc_state)
-                if reply:
-                    await self.bus.emit(
-                        Priority.GATEKEEPER_TICK,
-                        "proactive_notice",
-                        {"text": reply, "key": "gatekeeper"},
-                        source="gatekeeper",
-                    )
 
     async def _execute_shutdown(self) -> None:
         logger.info("[ORCH] shutdown avviato")

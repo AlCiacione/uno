@@ -115,9 +115,9 @@ def test_taint_blocks_learning_open_url_and_sandbox_write(tmp_path, monkeypatch)
     ap.registra_turno("messaggio lungo con dati esterni", "risposta", tainted=True)
     assert not ap._turni and ap._timer is None
 
-    res_url = dispatcher.esegui_tool(
+    res_url = dispatcher.esegui_tool_strutturato(
         {"function": {"name": "open_url", "arguments": '{"url": "https://example.com"}'}}
-    )
+    )["result"]
     assert res_url.startswith("IN ATTESA DI CONFERMA"), res_url
 
     monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(tmp_path))

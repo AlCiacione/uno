@@ -64,11 +64,6 @@ def test_live_config_declarations_and_session_resumption(monkeypatch):
     monkeypatch.setattr(config, "LIVE_THINKING", "")
     assert "thinking_config" not in live._config(None)
 
-    monkeypatch.setattr(config, "LIVE_THINKING", "low")
-    monkeypatch.setattr(config, "LIVE_MODEL", "gemini-3.8-live")
-    assert "thinking_config" not in live._config(None)
-    assert live._config(None)["history_config"] == {"initial_history_in_client_content": True}
-
 
 def test_live_disponibile_checks_gemini_api_key(monkeypatch):
     monkeypatch.setattr(config, "GEMINI_API_KEY", None)
@@ -206,7 +201,7 @@ def test_turno_risponde_ai_tool_in_blocco_e_aspetta_idle(monkeypatch, col_thinki
 
 
 def test_eventi_keeps_taint_across_turns_and_resets_testo_utente(monkeypatch):
-    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
+    async def fake_turno(q, testo=None, chunk_queue=None, tools_attivi=None):
         q.put(("fine", (testo or "", "ok")))
 
     monkeypatch.setattr(live, "_turno", fake_turno)
@@ -238,7 +233,7 @@ def test_eventi_uses_extended_timeout_when_tools_active(monkeypatch):
     import threading
     import time
 
-    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
+    async def fake_turno(q, testo=None, chunk_queue=None, tools_attivi=None):
         tools_attivi.set()
         await asyncio.sleep(0.15)
         tools_attivi.clear()

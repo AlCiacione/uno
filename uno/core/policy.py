@@ -1,14 +1,10 @@
-"""Policy Engine per UNO 3.0: DND, cooldown globale, coda differita e Gatekeeper NO_OP."""
+"""Policy Engine per UNO 3.0: DND, cooldown globale e coda differita."""
 from dataclasses import dataclass
-from datetime import date
-import json
-import os
 import time
 
 from .. import config
 from . import state
 from .events import Event, Priority
-from ..logging_setup import logger
 
 
 @dataclass
@@ -20,18 +16,6 @@ class DeferredNotice:
     expires_at: float
 
 
-def build_pc_snapshot(pc: state.PCState | None = None) -> str:
-    """Snapshot testuale compatto e sanitizzato di PCState (~100-180 token)."""
-    pc = pc or state.pc_state
-    proc = pc.active_process or "nessuno"
-    title = pc.active_window_title or "nessuno"
-    return (
-        f"processo={proc}; finestra={title}; fullscreen={pc.is_fullscreen}; "
-        f"mic_altri={pc.mic_in_use_by_others}; cpu={pc.cpu_pct:.0f}%; "
-        f"ram={pc.ram_pct:.0f}%; idle={pc.idle_seconds:.0f}s"
-    )
-
-
 class PolicyEngine:
     """Regola quando UNO puo' intervenire proattivamente senza disturbare."""
 
@@ -40,7 +24,6 @@ class PolicyEngine:
         cooldown_seconds: float | None = None,
         defer_ttl_seconds: float | None = None,
         release_stable_seconds: float | None = None,
-        gatekeeper_file: str | None = None,
     ):
         self.cooldown_seconds = (
             config.PROACTIVE_COOLDOWN_SECONDS if cooldown_seconds is None else cooldown_seconds
@@ -53,12 +36,10 @@ class PolicyEngine:
             if release_stable_seconds is None
             else release_stable_seconds
         )
-        self.gatekeeper_file = gatekeeper_file or config.GATEKEEPER_FILE
 
         self._deferred: dict[str, DeferredNotice] = {}
         self._last_info_spoken_at: float | None = None
         self._dnd_free_since: float | None = None
-        self._last_gatekeeper_at: float | None = None
 
     def is_dnd_active(
         self,
@@ -160,81 +141,3 @@ class PolicyEngine:
             return ready[0].text
         joined = "; ".join(item.text.rstrip(".") for item in ready[:4])
         return f"Mentre eri occupato: {joined}."
-
-    # --- Gatekeeper NO_OP -------------------------------------------------
-    def _read_gatekeeper_count(self) -> tuple[str, int]:
-        today = date.today().isoformat()
-        if not os.path.isfile(self.gatekeeper_file):
-            return today, 0
-        try:
-            with open(self.gatekeeper_file, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict) and data.get("date") == today:
-                return today, int(data.get("count", 0))
-        except Exception:
-            pass
-        return today, 0
-
-    def _increment_gatekeeper_count(self) -> int:
-        today, count = self._read_gatekeeper_count()
-        new_count = count + 1
-        os.makedirs(os.path.dirname(self.gatekeeper_file), exist_ok=True)
-        tmp = self.gatekeeper_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"date": today, "count": new_count}, f)
-        os.replace(tmp, self.gatekeeper_file)
-        return new_count
-
-    def gatekeeper_can_run(self, now: float | None = None) -> bool:
-        if not config.GATEKEEPER_ENABLED:
-            return False
-        now = time.monotonic() if now is None else now
-        if self._last_gatekeeper_at is not None:
-            if (now - self._last_gatekeeper_at) < config.GATEKEEPER_MIN_INTERVAL_SECONDS:
-                return False
-        _, count = self._read_gatekeeper_count()
-        return count < config.GATEKEEPER_MAX_PER_DAY
-
-    def evaluate_gatekeeper(
-        self,
-        pc_state: state.PCState | None = None,
-        call_llm=None,
-        now: float | None = None,
-    ) -> str | None:
-        now = time.monotonic() if now is None else now
-        if not self.gatekeeper_can_run(now=now):
-            return None
-        snapshot = build_pc_snapshot(pc_state)
-        self._last_gatekeeper_at = now
-        self._increment_gatekeeper_count()
-        if call_llm is None:
-            call_llm = _default_gatekeeper_llm
-        try:
-            reply = (call_llm(snapshot) or "").strip()
-        except Exception as e:
-            logger.debug(f"[GATEKEEPER] chiamata fallita: {e}")
-            return None
-        if not reply or reply.upper() == "NO_OP":
-            return None
-        return reply
-
-
-def _default_gatekeeper_llm(snapshot: str) -> str:
-    from .. import providers
-
-    prompt = (
-        "Sei il filtro silenzioso di UNO. Stato PC: "
-        f"{snapshot}\n"
-        "Rispondi esattamente NO_OP salvo un motivo concreto e utile per intervenire ora. "
-        "Se intervieni, scrivi una sola frase breve in italiano senza markdown."
-    )
-    if providers.deepseek is None:
-        return "NO_OP"
-    resp = providers.deepseek.chat.completions.create(
-        model=config.DEEPSEEK_MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        extra_body={"thinking": {"type": "disabled"}},
-        temperature=0.1,
-        max_tokens=80,
-    )
-    return (resp.choices[0].message.content or "NO_OP").strip()

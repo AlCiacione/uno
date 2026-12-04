@@ -15,7 +15,7 @@ _TTS_SCALE = 0.4          # la voce TTS ha RMS ~2-3x il microfono: stesso gain, 
 class StatusUI:
     """Pallino in alto a destra: colore = stato di Uno, raggio = volume."""
 
-    def __init__(self, on_quit=None):
+    def __init__(self, on_quit):
         s = config.UI_SIZE
         self._on_quit = on_quit
         self._quit_requested = threading.Event()
@@ -61,16 +61,12 @@ class StatusUI:
 
     def _quit(self):
         """Voce di menu 'Esci'."""
-        if self._on_quit is not None:
-            try:
-                self._on_quit()
-            except Exception:
-                pass
-            # Watchdog di emergenza se un thread non si chiude entro 3s.
-            threading.Timer(3.0, os._exit, [0]).start()
-            return
-        self.root.destroy()
-        os._exit(0)  # fallback legacy senza orchestratore
+        try:
+            self._on_quit()
+        except Exception:
+            pass
+        # Watchdog di emergenza se un thread non si chiude entro 3s.
+        threading.Timer(3.0, os._exit, [0]).start()
 
     def _close_wyhiwr_popup(self):
         if self._wyhiwr_win is not None:

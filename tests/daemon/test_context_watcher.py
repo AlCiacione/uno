@@ -1,27 +1,9 @@
 """Test offline per uno.daemon.context_watcher."""
 import types
 
-import pytest
-
 from uno.core import state
 from uno.daemon import context_watcher as cw
-from uno.daemon.context_watcher import ContextWatcher, sanitize_window_title, snapshot_pc_state
-
-
-@pytest.mark.parametrize(
-    ("title", "process_name", "expected"),
-    [
-        ("Banca Intesa - Password", "KeePassXC.exe", "[privato]"),
-        ("Vault", "Bitwarden.exe", "[privato]"),
-        ("Login", "1Password.exe", "[privato]"),
-        ("Ricerca - InPrivate - Microsoft Edge", "msedge.exe", "[privato]"),
-        ("Navigazione in incognito - Chrome", "chrome.exe", "[privato]"),
-        ("main.py - uno - VS Code", "Code.exe", "main.py - uno - VS Code"),
-        ("a" * 200, "Code.exe", "a" * 120),
-    ],
-)
-def test_sanitize_window_title(title, process_name, expected):
-    assert sanitize_window_title(title, process_name) == expected
+from uno.daemon.context_watcher import ContextWatcher, snapshot_pc_state
 
 
 def test_check_anomalies_ram_and_disk_require_sustained_60s(monkeypatch):
@@ -49,18 +31,12 @@ def test_check_anomalies_ram_and_disk_require_sustained_60s(monkeypatch):
 
 
 def test_snapshot_pc_state_assembles_fields(monkeypatch):
-    monkeypatch.setattr(cw, "_get_foreground_info", lambda: ("Code.exe", "uno - VS Code", False))
+    monkeypatch.setattr(cw, "_is_foreground_fullscreen", lambda: False)
     monkeypatch.setattr(cw.psutil, "virtual_memory", lambda: types.SimpleNamespace(percent=48.5))
-    monkeypatch.setattr(cw.psutil, "cpu_percent", lambda interval=None: 12.0)
-    monkeypatch.setattr(cw, "_get_idle_seconds", lambda: 7.5)
     monkeypatch.setattr(cw, "_is_mic_in_use_by_others", lambda: True)
 
     snap = snapshot_pc_state()
-    assert snap.active_process == "Code.exe"
-    assert snap.active_window_title == "uno - VS Code"
     assert snap.is_fullscreen is False
     assert snap.ram_pct == 48.5
-    assert snap.cpu_pct == 12.0
-    assert snap.idle_seconds == 7.5
     assert snap.mic_in_use_by_others is True
     assert snap.updated_at > 0

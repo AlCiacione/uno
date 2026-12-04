@@ -2,12 +2,13 @@
 
 La sessione resta aperta fra un turno e l'altro (aprirla costa ~0,6-1 s) e si
 riapre da sola se cade; una sessione nuova riceve gli ultimi turni della
-history condivisa.
+history.
 
-Uso: avvia(audio16=...) o avvia(testo=...) o avvia_stream(chunk_queue=...) -> iteratore di eventi
+Uso: avvia_stream(chunk_queue) -> iteratore di eventi
   ("utente", trascrizione finora) | ("testo", pezzo detto) | ("audio", PCM int16 24 kHz con effetto)
 Solleva LiveGiu se fallisce prima del primo audio."""
 import asyncio
+from collections import deque
 import hashlib
 import os
 import random
@@ -26,9 +27,8 @@ from ..logging_setup import conv_logger, logger
 from ..tools.dispatcher import ATTESA as _ATTESA, GIORNI as _GIORNI, esegui_tool_strutturato as _esegui_tool
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 from . import apprendimento, pensa
-from .history import ConversationManager
 
-history = ConversationManager(config.SYSTEM_PROMPT)
+history = deque(maxlen=config.LIVE_STORIA_MESSAGGI)  # ultimi messaggi {role, content}
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
 _ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (turni normali)
@@ -78,10 +78,7 @@ def _config(resume_handle=None):
            "session_resumption": {"handle": resume_handle} if resume_handle else {},
            # La fine della frase la decide UNO (Silero VAD) e l'audio arriva senza silenzio finale.
            "realtime_input_config": {"automatic_activity_detection": {"disabled": True}}}
-    # Su gemini-4-live history_config fa prendere il primo messaggio testuale per storia: nessuna risposta.
-    if not resume_handle and "gemini-4-live" not in config.LIVE_MODEL:
-        cfg["history_config"] = {"initial_history_in_client_content": True}
-    if config.LIVE_THINKING and ("gemini-4-live" in config.LIVE_MODEL or "extended-thinking" in config.LIVE_MODEL):
+    if config.LIVE_THINKING:
         cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
     return cfg
 
@@ -108,10 +105,9 @@ async def _apri():
     if not resuming:
         state.reset_taint()
         turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
-                 for m in history.messages[1:]
-                 if m["role"] in ("user", "assistant") and m.get("content")]
-        if turni[-config.LIVE_STORIA_MESSAGGI:]:
-            await _sessione.send_client_content(turns=turni[-config.LIVE_STORIA_MESSAGGI:], turn_complete=False)
+                 for m in list(history)]  # copia: _registra scrive da un altro thread
+        if turni:
+            await _sessione.send_client_content(turns=turni, turn_complete=False)
     logger.info(f"[LIVE] sessione {'ripresa' if resuming else 'aperta'} in {time.perf_counter() - t0:.2f}s ({config.LIVE_MODEL})")
 
 
@@ -126,25 +122,13 @@ async def _chiudi():
             pass
 
 
-async def _manda(audio16, testo):
+def _quando():
     ora = datetime.now()
-    quando = f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
-    if testo:
-        await _sessione.send_client_content(
-            turns=[{"role": "user", "parts": [{"text": f"{testo}\n{quando}"}]}], turn_complete=True)
-        return
-    await _sessione.send_client_content(turns=[{"role": "user", "parts": [{"text": quando}]}],
-                                        turn_complete=False)
-    from google.genai import types
-    await _sessione.send_realtime_input(activity_start={})
-    for i in range(0, len(audio16), 8000):  # registrazione gia' completa: blocchi da 0,5 s senza pause
-        await _sessione.send_realtime_input(
-            audio=types.Blob(data=audio16[i:i + 8000].tobytes(), mime_type="audio/pcm;rate=16000"))
-    await _sessione.send_realtime_input(activity_end={})
+    return f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
 
 
-async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
-    """Un turno sulla sessione (buffer o streaming): eventi in coda, ('fine', (sentito, detto)) alla fine."""
+async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None):
+    """Un turno sulla sessione (testo o audio in streaming): eventi in coda, ('fine', (sentito, detto)) alla fine."""
     global _turno_lock, _ultimo_uso
     _turno_lock = _turno_lock or asyncio.Lock()
     async with _turno_lock:
@@ -154,15 +138,14 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
                 if _sessione is None:
                     await _apri()
                 if chunk_queue is not None:
-                    ora = datetime.now()
-                    quando = f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
                     await _sessione.send_client_content(
-                        turns=[{"role": "user", "parts": [{"text": quando}]}],
+                        turns=[{"role": "user", "parts": [{"text": _quando()}]}],
                         turn_complete=False,
                     )
                     await _sessione.send_realtime_input(activity_start={})
                 else:
-                    await _manda(audio16, testo)
+                    await _sessione.send_client_content(
+                        turns=[{"role": "user", "parts": [{"text": f"{testo}\n{_quando()}"}]}], turn_complete=True)
                 break
             except Exception:
                 await _chiudi()
@@ -313,7 +296,7 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
         eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
 
 
-def _eventi(audio16=None, testo=None, chunk_queue=None):
+def _eventi(testo=None, chunk_queue=None):
     """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
     q = queue.Queue()
     state.turno_utente += 1
@@ -322,7 +305,7 @@ def _eventi(audio16=None, testo=None, chunk_queue=None):
     state.tainted_outbound_count = 0
     tools_attivi = threading.Event()
     fut = asyncio.run_coroutine_threadsafe(
-        _turno(q, audio16=audio16, testo=testo, chunk_queue=chunk_queue, tools_attivi=tools_attivi), _loop
+        _turno(q, testo=testo, chunk_queue=chunk_queue, tools_attivi=tools_attivi), _loop
     )
     ultimo_ev = time.monotonic()
     try:
@@ -352,16 +335,15 @@ def _eventi(audio16=None, testo=None, chunk_queue=None):
 
 
 def _registra(sentito, detto):
-    """Turno concluso: nella history condivisa, nei log e all'apprendimento."""
+    """Turno concluso: nella history, nei log e all'apprendimento."""
     if not sentito:
         return
-    history.add_user(sentito)
+    history.append({"role": "user", "content": sentito})
     conv_logger.info(f"UTENTE: {sentito} (modello={config.LIVE_MODEL})")
     if detto:
-        history.add_assistant(detto)
+        history.append({"role": "assistant", "content": detto})
         conv_logger.info(f"UNO: {detto}")
         apprendimento.registra_turno(sentito, detto, tainted=state.turno_tainted)
-    history.trim()
 
 
 def _avvia_gen(gen, label):
@@ -378,11 +360,6 @@ def _avvia_gen(gen, label):
     if state.stop_event.is_set():
         return iter(prima)
     raise LiveGiu("nessun audio")
-
-
-def avvia(audio16=None, testo=None):
-    """Iteratore degli eventi del turno, col primo audio gia' arrivato; LiveGiu se non arriva."""
-    return _avvia_gen(_eventi(audio16=audio16, testo=testo), "turno")
 
 
 def avvia_stream(chunk_queue):

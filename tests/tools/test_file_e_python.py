@@ -133,9 +133,9 @@ def test_python_librerie_requires_single_confirmation_even_when_tainted(tmp_path
     # Tainted via dispatcher: una sola conferma, non doppia.
     monkeypatch.setattr(fp, "_esegui_python", lambda _c, _cons, libs=(): f"eseguito:{libs}")
     state.turno_tainted = True
-    res2 = dispatcher.esegui_tool(
+    res2 = dispatcher.esegui_tool_strutturato(
         {"function": {"name": "python", "arguments": '{"codice": "print(1)", "librerie": ["scipy"]}'}}
-    )
+    )["result"]
     assert res2.startswith("IN ATTESA DI CONFERMA") and "scipy" in res2
     _risponde("sì")
     assert fp.conferma() == "eseguito:['scipy']"

@@ -357,10 +357,6 @@ class _AudioRingBuffer:
         with self._lock:
             return self._size
 
-    def free(self) -> int:
-        with self._lock:
-            return self._cap - self._size
-
     def clear(self) -> None:
         with self._lock:
             self._r = 0

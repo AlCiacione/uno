@@ -7,10 +7,11 @@ import pytest
 # Disabilita il logging durante i test per non scrivere in uno/logs/*.log.
 logging.disable(logging.CRITICAL)
 
+from uno import config, providers  # noqa: E402
+from uno.agent.worker import worker  # noqa: E402
 from uno.audio import tts, vad  # noqa: E402
-from uno.core import state  # noqa: E402
+from uno.core import security, state  # noqa: E402
 from uno.llm import apprendimento  # noqa: E402
-from uno.tools import file_e_python as fp  # noqa: E402
 
 
 def _drain_queue(q: queue.Queue) -> None:
@@ -27,13 +28,19 @@ def _reset_module_states() -> None:
     _drain_queue(state.audio_queue)
     _drain_queue(state.tts_queue)
     _drain_queue(state._ui_status_queue)
+    _drain_queue(state._ui_wyhiwr_queue)
 
-    fp._attesa = None
+    security.clear_pending_actions()
+    state.reset_taint()
+    worker.reset_for_tests()
     tts._sapi_latched = False
     tts._ring_buffer.clear()
+    tts._earcon_buffer.clear()
     vad._barge_reset()
     vad._prebuffer.clear()
     vad._capturing.clear()
+    vad._proc_stop.clear()
+    _drain_queue(vad._raw_audio_queue)
 
     if apprendimento._timer is not None:
         apprendimento._timer.cancel()
@@ -42,8 +49,12 @@ def _reset_module_states() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_global_state():
+def _isolate_global_state(request, tmp_path, monkeypatch):
     """Salva e ripristina lo stato globale di uno.core.state e i buffer di modulo."""
+    monkeypatch.setattr(config, "SHELL_ALLOW_FILE", str(tmp_path / "shell_allow.json"))
+    if "network" not in request.keywords:
+        monkeypatch.setattr(providers, "deepseek", None)
+        monkeypatch.setattr(providers, "groq", None)
     saved = {
         "pc_state": state.pc_state,
         "phase": state.phase,

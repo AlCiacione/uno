@@ -2,11 +2,12 @@
 from pynput import keyboard
 
 from . import config
+from .agent.worker import worker
 from .audio import earcon, tts, vad
 from .core import state
 from .core.events import Priority
 from .core.orchestrator import Orchestrator
-from .llm import live
+from .llm import apprendimento, live
 from .logging_setup import logger
 from .ui.status_ui import StatusUI
 
@@ -48,6 +49,8 @@ def main():
     state.ui_app = ui_app
 
     orch.add_shutdown_hook(listener.stop)
+    orch.add_shutdown_hook(worker.shutdown)
+    orch.add_shutdown_hook(apprendimento.flush_sincrono)
     orch.add_shutdown_hook(live.chiudi)
     orch.add_shutdown_hook(vad.stop_audio_stream)
     orch.add_shutdown_hook(tts.drain_pending)

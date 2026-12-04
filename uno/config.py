@@ -168,6 +168,20 @@ BARGE_IN_MIN_FRAMES = 4
 BARGE_IN_PREBUFFER_MS = 300
 LIVE_STREAMING_AUDIO = True
 
+# --- UNO 3.0: Sicurezza, WYHIWR, Shell 3-Tier, Reader, Worker (Fase 3) ---
+CONFERMA_WYHIWR_TTL = 60
+TAINT_MAX_OUTBOUND = 2
+TAINT_MAX_QUERY_CHARS = 200
+SHELL_ALLOW_FILE = os.path.join(DATA_DIR, "shell_allow.json")
+SHELL_TIMEOUT = 120
+SHELL_BASE_ALLOW = {"git": {"add", "commit", "pull"}, "uv": None, "ffmpeg": None}
+READER_MODEL = DEEPSEEK_MODEL
+READER_MIN_CHARS = 800
+WORKER_MAX_CONCURRENT = 2
+WORKER_MAX_PER_DAY = 50
+WORKER_FAST_WAIT_SECONDS = 2.0
+LIVE_CUSTOM_VOCABULARY: list[str] = []
+
 # --- System prompt ---
 # In inglese: a parita' di contenuto costa meno token dell'italiano (va rimandato a
 # ogni richiesta). Personalita' dall'Uno di PKNA, bozza di Giacomo del 27/10/2026,

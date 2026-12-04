@@ -1,14 +1,62 @@
-"""Dispatcher unico dei tool per UNO 3.0 (usato da Gemini Live)."""
+"""Dispatcher unico dei tool per UNO 3.0 (usato da Gemini Live e pronto per plugin MCP)."""
+from dataclasses import dataclass
 import json
 
 from .. import config
 from ..audio import earcon
-from ..core import state
+from ..core import security, state
 from ..logging_setup import tools_logger
 from .file_e_python import _chiedi
-from .tools import AVAILABLE_TOOLS
+from .tools import AVAILABLE_TOOLS, TOOLS_SCHEMA
 
-_TAINT_GATED = {"open_url", "open_app", "python", "memoria"}
+
+@dataclass(frozen=True)
+class ToolMeta:
+    reads_untrusted: bool = False
+    mutates_system: bool = False
+    outbound_network: bool = False
+
+
+TOOL_METADATA: dict[str, ToolMeta] = {
+    "get_weather": ToolMeta(),
+    "calculate": ToolMeta(),
+    "promemoria": ToolMeta(),
+    "conferma": ToolMeta(),
+    "task": ToolMeta(),
+    "nuova_sessione": ToolMeta(),
+    "pensaci_bene": ToolMeta(),
+    "search_web": ToolMeta(reads_untrusted=True, outbound_network=True),
+    "leggi_pagina": ToolMeta(reads_untrusted=True, outbound_network=True),
+    "wolfram_alpha": ToolMeta(outbound_network=True),
+    "open_url": ToolMeta(mutates_system=True, outbound_network=True),
+    "open_app": ToolMeta(mutates_system=True),
+    "python": ToolMeta(mutates_system=True),
+    "memoria": ToolMeta(mutates_system=True),
+    "file": ToolMeta(),   # reading/mutating gestiti internamente per singola azione
+    "shell": ToolMeta(),  # 3-Tier gestito internamente da shell.py
+    "pc": ToolMeta(),     # appunti/schermo impostano taint internamente
+}
+
+_EXTRA_SECRETS = tuple(
+    v for v in (
+        config.GROQ_API_KEY,
+        config.DEEPSEEK_API_KEY,
+        config.GEMINI_API_KEY,
+        config.TAVILY_API_KEY,
+        config.WOLFRAM_APP_ID,
+    )
+    if isinstance(v, str) and v
+)
+
+
+def register_tool(name: str, fn, schema: dict, meta: ToolMeta | None = None) -> None:
+    """Registra dinamicamente un tool (es. da server MCP) con metadati conservativi di default."""
+    AVAILABLE_TOOLS[name] = fn
+    TOOL_METADATA[name] = meta if meta is not None else ToolMeta(
+        reads_untrusted=True, mutates_system=True, outbound_network=True
+    )
+    TOOLS_SCHEMA[:] = [s for s in TOOLS_SCHEMA if s.get("function", {}).get("name") != name]
+    TOOLS_SCHEMA.append(schema)
 
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 
@@ -62,6 +110,10 @@ ATTESA = {
         "Attivo i processori di riserva. Questa è roba seria.",
         "Ci ragiono a fondo, Socio. Dammi un po' di tempo.",
     ],
+    "shell": [
+        "Eseguo il comando sul terminale.",
+        "Un secondo, lancio l'operazione.",
+    ],
 }
 
 
@@ -75,27 +127,90 @@ def parse_tool_args(raw_args):
     return raw_args if isinstance(raw_args, dict) else {}
 
 
-def esegui_tool(tc):
-    """Una tool_call -> testo del risultato (mai un errore Python nudo verso il modello)."""
+def _outbound_payload_text(fn_name: str, fn_args: dict) -> str:
+    if fn_name == "search_web":
+        return str(fn_args.get("query") or "")
+    if fn_name == "leggi_pagina":
+        return " ".join(str(x) for x in (fn_args.get("url") or "", fn_args.get("domanda") or "") if x)
+    if fn_name == "wolfram_alpha":
+        return str(fn_args.get("query") or "")
+    return " ".join(str(v) for v in fn_args.values() if isinstance(v, str))
+
+
+def _literal_summary(fn_name: str, fn_args: dict) -> str:
+    if fn_name == "open_url":
+        return f"open_url: aprire {fn_args.get('url', '')}"
+    if fn_name == "open_app":
+        return f"open_app: avviare {fn_args.get('app_name') or fn_args.get('app', '')}"
+    if fn_name == "memoria":
+        return f"memoria ({fn_args.get('azione', '')}): {fn_args.get('fatto', '')}"
+    return f"eseguire {fn_name} ({fn_args})"
+
+
+def _classify_status(res: str) -> tuple[str, bool]:
+    if res.startswith("IN ATTESA DI CONFERMA"):
+        return "pending_confirmation", False
+    if res.startswith(("Bloccato", "Vietato:")):
+        return "blocked", False
+    if res.startswith("Operazione avviata in background"):
+        return "background", False
+    if res.startswith("Errore"):
+        return "error", False
+    return "ok", False
+
+
+def esegui_tool_strutturato(tc) -> dict:
+    """Esegue una tool_call e ritorna {'status': ..., 'retryable': bool, 'result': str}."""
     fn_name = tc["function"]["name"]
     fn_args = parse_tool_args(tc["function"]["arguments"])
     tools_logger.info(f"CHIAMATA: {fn_name} args={fn_args}")
     if fn_name in config.SLOW_TOOLS:
         earcon.play("tool")
     fn = AVAILABLE_TOOLS.get(fn_name)
+    if fn is None:
+        return {"status": "error", "retryable": False, "result": f"Strumento '{fn_name}' sconosciuto."}
+
+    meta = TOOL_METADATA.get(
+        fn_name,
+        ToolMeta(reads_untrusted=True, mutates_system=True, outbound_network=True),
+    )
+
+    if state.turno_tainted and meta.outbound_network and fn_name != "open_url":
+        ok_out, reason = security.check_outbound_allowed(
+            _outbound_payload_text(fn_name, fn_args),
+            local_snippets=state.session_read_snippets,
+            extra_secrets=_EXTRA_SECRETS,
+            tainted=True,
+            outbound_count=state.tainted_outbound_count,
+        )
+        if not ok_out:
+            msg = f"Bloccato per sicurezza: {reason}."
+            tools_logger.warning(f"BLOCCATO {fn_name}: {msg}")
+            return {"status": "blocked", "retryable": False, "result": msg}
+        state.tainted_outbound_count += 1
+
     try:
         ha_librerie = (
             fn_name == "python"
             and isinstance(fn_args.get("librerie"), list)
             and any(str(x).strip() for x in fn_args["librerie"])
         )
-        if fn and state.turno_tainted and fn_name in _TAINT_GATED and not ha_librerie:
-            tool_result = _chiedi(f"eseguire {fn_name} ({fn_args})", lambda: fn(**fn_args))
+        if state.turno_tainted and meta.mutates_system and not ha_librerie:
+            tool_result = _chiedi(_literal_summary(fn_name, fn_args), lambda: fn(**fn_args))
         else:
-            tool_result = fn(**fn_args) if fn else f"Strumento '{fn_name}' sconosciuto."
+            tool_result = fn(**fn_args)
+            if meta.reads_untrusted:
+                state.mark_tainted(fn_name)
     except Exception as e:
         tool_result = f"Errore in {fn_name}: {e}"
+
     limite = config.LEGGI_PAGINA_MAX_CHARS + 200 if fn_name == "leggi_pagina" else config.MAX_TOOL_OUTPUT_CHARS
     tool_result = str(tool_result)[:limite]
     tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
-    return tool_result
+    status, retryable = _classify_status(tool_result)
+    return {"status": status, "retryable": retryable, "result": tool_result}
+
+
+def esegui_tool(tc):
+    """Una tool_call -> testo del risultato (mai un errore Python nudo verso il modello)."""
+    return esegui_tool_strutturato(tc)["result"]

@@ -206,7 +206,7 @@ def test_turno_risponde_ai_tool_in_blocco_e_aspetta_idle(monkeypatch, col_thinki
 
 
 def test_eventi_keeps_taint_across_turns_and_resets_testo_utente(monkeypatch):
-    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None):
+    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
         q.put(("fine", (testo or "", "ok")))
 
     monkeypatch.setattr(live, "_turno", fake_turno)
@@ -216,3 +216,83 @@ def test_eventi_keeps_taint_across_turns_and_resets_testo_utente(monkeypatch):
     list(live._eventi(testo=None))
     assert state.turno_tainted is True
     assert state.testo_utente == ""
+
+
+def test_chiudi_se_inattivo_skips_when_turno_lock_acquired(monkeypatch):
+    closed = []
+    monkeypatch.setattr(live, "chiudi", lambda timeout=2.0: closed.append(timeout))
+    monkeypatch.setattr(live, "_sessione", object())
+    monkeypatch.setattr(live, "_ultimo_uso", 100.0)
+    monkeypatch.setattr(live.time, "monotonic", lambda: 200.0)
+
+    class FakeLock:
+        def locked(self):
+            return True
+
+    monkeypatch.setattr(live, "_turno_lock", FakeLock())
+    assert live.chiudi_se_inattivo(10.0) is False
+    assert closed == []
+
+
+def test_eventi_uses_extended_timeout_when_tools_active(monkeypatch):
+    import threading
+    import time
+
+    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
+        tools_attivi.set()
+        await asyncio.sleep(0.15)
+        tools_attivi.clear()
+        q.put(("fine", ("domanda", "risposta")))
+
+    monkeypatch.setattr(live, "_turno", fake_turno)
+    monkeypatch.setattr(live, "_ATTESA_PRIMO_AUDIO", 0.05)
+    monkeypatch.setattr(live, "_ATTESA_TOOL_LENTO", 1.0)
+
+    # Non deve scattare TimeoutError durante i 0.15s con tool attivo (> _ATTESA_PRIMO_AUDIO=0.05)
+    t0 = time.monotonic()
+    ev = list(live._eventi(testo="domanda"))
+    assert ev == []
+    assert time.monotonic() - t0 >= 0.12
+
+
+def test_live_config_custom_vocabulary_and_structured_tool_response(monkeypatch):
+    monkeypatch.setattr(config, "LIVE_CUSTOM_VOCABULARY", ["Ciacio", "Tailscale", "Fluent"])
+    cfg = live._config(None)
+    assert cfg["input_audio_transcription"] == {"custom_vocabulary": ["Ciacio", "Tailscale", "Fluent"]}
+
+    # Verifica che _turno accetti dict strutturato da _esegui_tool
+    def msg(chiamata=None, **sc):
+        campi = dict(input_transcription=None, output_transcription=None, model_turn=None,
+                     turn_complete=False, interaction_status=None)
+        return SimpleNamespace(
+            tool_call=SimpleNamespace(function_calls=[
+                SimpleNamespace(id=chiamata, name="shell", args={"argv": ["cmd", "/c", "dir"]})]) if chiamata else None,
+            go_away=None, server_content=None if chiamata else SimpleNamespace(**{**campi, **sc}))
+
+    class Sessione:
+        def __init__(self):
+            self.risposte, self.risposto, self.iniziato = [], asyncio.Event(), False
+
+        async def send_client_content(self, **_):
+            pass
+
+        async def send_tool_response(self, function_responses):
+            self.risposte.append(function_responses)
+            self.risposto.set()
+
+        async def receive(self):
+            if not self.iniziato:
+                self.iniziato = True
+                yield msg("c1")
+                yield msg(turn_complete=True)
+            await self.risposto.wait()
+            yield msg(output_transcription=SimpleNamespace(text="bloccato"))
+            yield msg(turn_complete=True, interaction_status="IDLE")
+
+    s = Sessione()
+    monkeypatch.setattr(live, "_sessione", s)
+    monkeypatch.setattr(live, "_turno_lock", None)
+    monkeypatch.setattr(live, "_battuta", lambda _n: None)
+    monkeypatch.setattr(live, "_esegui_tool", lambda _tc: {"status": "blocked", "retryable": False, "result": "Bloccato"})
+    asyncio.run(asyncio.wait_for(live._turno(queue.Queue(), testo="prova"), 5))
+    assert s.risposte[0][0].response == {"status": "blocked", "retryable": False, "result": "Bloccato"}

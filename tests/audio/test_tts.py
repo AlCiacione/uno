@@ -1,6 +1,7 @@
 """Test TTS: DSP a blocchi, fallback/latch SAPI, callback AEC e test di rete opzionali."""
 import concurrent.futures as cf
 import threading
+import time
 import types
 from unittest import mock
 
@@ -119,6 +120,25 @@ def test_output_callback_respects_muted_and_stop_event_and_feeds_aec(monkeypatch
     assert tts._ring_buffer.available() == 0
 
 
+def test_earcon_play_raw_24k_mixes_and_survives_stop_event(monkeypatch):
+    from uno.audio import earcon
+
+    fed = []
+    monkeypatch.setattr(tts.aec, "feed_reverse_24k", lambda frame, dac_time=None: fed.append(frame.copy()))
+    state.muted = False
+    state.stop_event.set()
+    tts._ring_buffer.write(np.full(240, 5000, dtype=np.int16))
+
+    earcon.play("barge")
+    assert tts._earcon_buffer.available() > 0
+
+    outdata = np.zeros((240, 1), dtype=np.int16)
+    tts._output_callback(outdata, 240, None, None)
+    assert tts._ring_buffer.available() == 0
+    assert np.any(outdata[:, 0] != 0)
+    assert len(fed) == 1 and np.array_equal(fed[0], outdata[:, 0])
+
+
 def test_stop_worker_closes_stream_and_clears_ring_buffer(monkeypatch):
     fake_stream = mock.MagicMock()
     monkeypatch.setattr(tts, "_output_stream", fake_stream)
@@ -130,6 +150,48 @@ def test_stop_worker_closes_stream_and_clears_ring_buffer(monkeypatch):
     fake_stream.close.assert_called_once()
     assert tts._output_stream is None
     assert tts._ring_buffer.available() == 0
+
+
+def test_barge_in_aborts_inflight_flusso_even_if_stop_event_clears_immediately():
+    """Regressione: se stop_event viene azzerato dal turno nuovo prima che il worker TTS
+    si svegli dal blocco del Flusso vecchio, _drain_gen tronca comunque il vecchio Flusso."""
+    started = threading.Event()
+    release_next = threading.Event()
+    closed = threading.Event()
+
+    def _gen():
+        try:
+            started.set()
+            yield np.full(240, 1234, dtype=np.int16)
+            release_next.wait(timeout=2.0)
+            yield np.full(240, 5678, dtype=np.int16)
+        finally:
+            closed.set()
+
+    tts._worker_stop.clear()
+    tts._ring_buffer.clear()
+    worker = threading.Thread(target=tts._worker, daemon=True)
+    worker.start()
+    try:
+        state.tts_queue.put(("live", tts.Flusso(_gen()), None))
+        assert started.wait(timeout=2.0)
+        # Attendi che il primo chunk sia scritto nel ring buffer, poi simula barge-in
+        # seguito immediatamente da stop_event.clear() del nuovo turno.
+        deadline = time.monotonic() + 2.0
+        while tts._ring_buffer.available() == 0 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        state.stop_event.set()
+        tts.drain_pending()
+        state.stop_event.clear()  # race: il nuovo turno azzera stop_event prima del prossimo chunk
+        release_next.set()
+
+        assert closed.wait(timeout=2.0)
+        assert tts.wait_idle(timeout=2.0)
+        assert tts._ring_buffer.available() == 0
+    finally:
+        tts._worker_stop.set()
+        worker.join(timeout=2.0)
+        tts._worker_stop.clear()
 
 
 @pytest.mark.network

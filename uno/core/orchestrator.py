@@ -12,7 +12,7 @@ from ..daemon.file_watcher import FileWatcher
 from ..daemon.notifications import NotificationsWatcher
 from ..llm import live
 from ..logging_setup import logger
-from . import state
+from . import security, state
 from .events import Event, EventBus, Priority
 from .policy import PolicyEngine
 
@@ -26,7 +26,7 @@ def _log_latency():
 
     logger.info(
         f"LATENZA stt={rel('stt')} primo_chunk_llm={rel('primo_chunk_llm')} "
-        f"primo_audio={rel('primo_audio')} "
+        f"primo_audio_live={rel('primo_audio_live')} primo_audio={rel('primo_audio')} "
         f"attesa_sintesi_max={t.get('attesa_sintesi_max', 0.0):.2f}s"
     )
 
@@ -34,6 +34,7 @@ def _log_latency():
 def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
     """earcon -> ascolto (VAD streaming o blocco) -> Gemini 4 Live."""
     with state.processing_lock:
+        tts.wait_idle(timeout=0.5)
         state.stop_event.clear()
         tts.drain_pending()
         state.timing.clear()
@@ -56,6 +57,7 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
                             on_chunk=chunk_q.put,
                             prebuffer=prebuffer,
                         )
+                        state.timing["fine_parlato"] = time.perf_counter()
                     finally:
                         chunk_q.put(None)
 
@@ -63,7 +65,12 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
                 prod.start()
                 try:
                     eventi = live.avvia_stream(chunk_q)
-                    state.timing["fine_parlato"] = state.timing["stt"] = state.timing["primo_chunk_llm"] = time.perf_counter()
+                    if state.stop_event.is_set():
+                        prod.join(timeout=1.0)
+                        return False
+                    now = time.perf_counter()
+                    state.timing.setdefault("fine_parlato", now)
+                    state.timing["stt"] = state.timing["primo_chunk_llm"] = state.timing["primo_audio_live"] = now
                     state.phase = state.AgentPhase.SPEAKING
                     state.set_status(config.UI_COLOR_SPEAK)
                     state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
@@ -122,6 +129,8 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
                 except Exception:
                     pass
             state.phase = state.AgentPhase.IDLE
+            if state.stop_event.is_set():
+                state.set_status(config.UI_COLOR_IDLE)
             if "stt" in state.timing:
                 _log_latency()
     return True
@@ -129,6 +138,7 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
 
 def _default_proactive_speak(text: str) -> None:
     """Annuncio proattivo via Edge TTS + PDA (0 token, mai apre Gemini Live)."""
+    tts.wait_idle(timeout=0.5)
     state.stop_event.clear()
     state.phase = state.AgentPhase.SPEAKING
     state.set_status(config.UI_COLOR_SPEAK)
@@ -238,6 +248,7 @@ class Orchestrator:
             self._start_conversa()
 
     def _handle_barge_in(self, ev: Event) -> None:
+        logger.info("[ORCH] barge-in rilevato: interrompo risposta")
         prebuf = (ev.payload or {}).get("prebuffer")
         self._conversazione.clear()
         state.stop_event.set()
@@ -256,6 +267,58 @@ class Orchestrator:
             return False
         finally:
             state.processing_lock.release()
+
+    def _speak_blocking(self, text: str) -> None:
+        if not state.processing_lock.acquire(timeout=2.0):
+            return
+        try:
+            self.speak_fn(text)
+        except Exception as e:
+            logger.warning(f"[ORCH] speak_fn fallito: {e}")
+        finally:
+            state.processing_lock.release()
+
+    async def _handle_wyhiwr_request(self, ev: Event) -> None:
+        payload = ev.payload or {}
+        summary = str(payload.get("literal_summary") or "").strip()
+        if not summary:
+            return
+        state.phase = state.AgentPhase.CONFIRMING
+        state.push_wyhiwr_ui(payload)
+        prefix = "Attenzione, dati esterni nel turno. " if payload.get("tainted_warning") else ""
+        prompt_text = f"{prefix}Confermi di {summary}?"
+        await asyncio.to_thread(self._speak_blocking, prompt_text)
+
+    async def _handle_wyhiwr_decision(self, ev: Event) -> None:
+        payload = ev.payload or {}
+        decision = payload.get("decision")
+        action_id = payload.get("action_id")
+        if decision in ("confirm", "allow_always"):
+            ok, msg = await asyncio.to_thread(
+                security.confirm_pending_action,
+                payload.get("sha256_hash"),
+                action_id=action_id,
+                source="ui",
+                allow_always=(decision == "allow_always"),
+            )
+            state.phase = state.AgentPhase.IDLE
+            state.set_status(config.UI_COLOR_IDLE)
+            if ok and msg:
+                await asyncio.to_thread(self._speak_blocking, msg[:300])
+            elif not ok and msg:
+                await asyncio.to_thread(self._speak_blocking, msg)
+        elif decision == "cancel":
+            await asyncio.to_thread(security.cancel_pending_action, action_id)
+            state.phase = state.AgentPhase.IDLE
+            state.set_status(config.UI_COLOR_IDLE)
+
+    async def _handle_reset_session(self) -> None:
+        await asyncio.to_thread(security.clear_pending_actions)
+        await asyncio.to_thread(live.chiudi)
+        state.reset_taint()
+        state.phase = state.AgentPhase.IDLE
+        state.set_status(config.UI_COLOR_IDLE)
+        await asyncio.to_thread(self._speak_blocking, "Sessione azzerata.")
 
     async def _handle_proactive(self, ev: Event) -> None:
         text = str((ev.payload or {}).get("text") or "").strip()
@@ -299,6 +362,7 @@ class Orchestrator:
         logger.info("[ORCH] shutdown avviato")
         self._conversazione.clear()
         state.stop_event.set()
+        security.clear_pending_actions()
         if self._stop_async is not None:
             self._stop_async.set()
         for hook in self.on_shutdown_hooks:
@@ -332,8 +396,14 @@ class Orchestrator:
                     self._handle_wakeword()
                 elif ev.kind == "barge_in":
                     self._handle_barge_in(ev)
-                elif ev.kind == "proactive_notice":
+                elif ev.kind in ("proactive_notice", "worker_result"):
                     await self._handle_proactive(ev)
+                elif ev.kind == "wyhiwr_request":
+                    await self._handle_wyhiwr_request(ev)
+                elif ev.kind == "wyhiwr_decision":
+                    await self._handle_wyhiwr_decision(ev)
+                elif ev.kind == "reset_session":
+                    await self._handle_reset_session()
         finally:
             self._stop_async.set()
             for t in tasks:

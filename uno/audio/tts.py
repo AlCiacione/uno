@@ -321,7 +321,8 @@ def drain_pending():
     """Scarta il TTS non ancora pronunciato (es. dopo un barge-in). Chiamata a
     inizio di ogni ciclo: qui si azzera anche l'aggancio della voce, cosi' il
     turno nuovo riparte provando Edge."""
-    global _fallback_warned, _sapi_latched
+    global _fallback_warned, _sapi_latched, _drain_gen
+    _drain_gen += 1
     _sapi_latched = False
     _fallback_warned = False
     _ring_buffer.clear()
@@ -334,6 +335,11 @@ def drain_pending():
             fut.cancel()
         if done is not None:
             done.set()
+
+
+def wait_idle(timeout: float = 0.5) -> bool:
+    """Attende che il worker TTS chiuda l'eventuale flusso interrotto prima di ripartire."""
+    return _worker_idle.wait(timeout=timeout)
 
 
 class _AudioRingBuffer:
@@ -394,17 +400,43 @@ class _AudioRingBuffer:
 
 
 _ring_buffer = _AudioRingBuffer()
+_earcon_buffer = _AudioRingBuffer(capacity=config.EDGE_SAMPLE_RATE * 2)
 _output_stream = None
 _worker_stop = threading.Event()
+_worker_idle = threading.Event()
+_worker_idle.set()
+_drain_gen = 0
+
+
+def play_raw_24k(samples_int16) -> bool:
+    """Riproduce PCM int16 @ 24 kHz sul ring buffer earcon (stesso OutputStream e reverse AEC)."""
+    if state.muted:
+        return False
+    arr = np.asarray(samples_int16, dtype=np.int16).reshape(-1)
+    if len(arr) == 0:
+        return False
+    _earcon_buffer.clear()
+    _earcon_buffer.write(arr)
+    return _output_stream is not None
 
 
 def _output_callback(outdata, frames, time_info, _status):
-    """Callback PortAudio 10 ms (240 campioni @ 24 kHz): legge ring buffer e alimenta AEC reverse."""
-    if state.muted or state.stop_event.is_set():
+    """Callback PortAudio 10 ms (240 campioni @ 24 kHz): mixa voce+earcon e alimenta AEC reverse."""
+    if state.muted:
         _ring_buffer.clear()
+        _earcon_buffer.clear()
         frame = np.zeros(frames, dtype=np.int16)
     else:
-        frame = _ring_buffer.read(frames)
+        if state.stop_event.is_set():
+            _ring_buffer.clear()
+            voice = np.zeros(frames, dtype=np.int16)
+        else:
+            voice = _ring_buffer.read(frames)
+        ear = _earcon_buffer.read(frames)
+        if np.any(ear):
+            frame = np.clip(voice.astype(np.int32) + ear.astype(np.int32), -32768, 32767).astype(np.int16)
+        else:
+            frame = voice
     outdata[:, 0] = frame
     state.tts_level = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768.0) ** 2)))
     dac_time = getattr(time_info, "outputBufferDacTime", None)
@@ -419,25 +451,39 @@ def _worker():
             text, fut, done = state.tts_queue.get(timeout=0.2)
         except queue.Empty:
             continue
+        my_gen = _drain_gen
+        _worker_idle.clear()
         try:
-            if text is None or state.stop_event.is_set():
+            if text is None or state.stop_event.is_set() or _drain_gen != my_gen:
                 continue
             for chunk in (fut.blocchi if isinstance(fut, Flusso) else _blocchi(text, fut)):
-                if state.stop_event.is_set() or _worker_stop.is_set():
+                if state.stop_event.is_set() or _worker_stop.is_set() or _drain_gen != my_gen:
                     break
                 state.timing.setdefault("primo_audio", time.perf_counter())
                 if state.muted:
                     continue
                 pos = 0
                 arr = np.asarray(chunk, dtype=np.int16).reshape(-1)
-                while pos < len(arr) and not state.stop_event.is_set() and not state.muted and not _worker_stop.is_set():
+                while (
+                    pos < len(arr)
+                    and not state.stop_event.is_set()
+                    and not state.muted
+                    and not _worker_stop.is_set()
+                    and _drain_gen == my_gen
+                ):
                     written = _ring_buffer.write(arr[pos:])
                     if written == 0:
                         time.sleep(0.01)
                     else:
                         pos += written
             # Attendi fine playback residuo (se non interrotto) cosi' flush/done rispetta la coda.
-            while _ring_buffer.available() > 0 and not state.stop_event.is_set() and not state.muted and not _worker_stop.is_set():
+            while (
+                _ring_buffer.available() > 0
+                and not state.stop_event.is_set()
+                and not state.muted
+                and not _worker_stop.is_set()
+                and _drain_gen == my_gen
+            ):
                 time.sleep(0.01)
         except Exception as e:
             logger.error(f"Errore TTS: {e}")
@@ -447,6 +493,7 @@ def _worker():
             state.tts_level = 0.0
             if done is not None:
                 done.set()
+            _worker_idle.set()
 
 
 def start_worker():
@@ -471,6 +518,7 @@ def stop_worker():
     global _output_stream
     _worker_stop.set()
     _ring_buffer.clear()
+    _earcon_buffer.clear()
     stream = _output_stream
     _output_stream = None
     if stream is not None:

@@ -74,3 +74,21 @@ def test_registra_turno_rearms_timer(monkeypatch):
     ap._timer.cancel()
     ap._timer = None
     ap._turni.clear()
+
+
+def test_flush_sincrono_runs_pending_review(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MEMORIA_FILE", str(tmp_path / "memoria.json"))
+    finto = types.SimpleNamespace(
+        chat=types.SimpleNamespace(
+            completions=types.SimpleNamespace(
+                create=lambda **k: _risposta('{"aggiungi": ["Usa Python 3.12"]}')
+            )
+        )
+    )
+    monkeypatch.setattr(ap.providers, "deepseek", finto)
+    ap.registra_turno("Sto scrivendo codice su Python 3.12 per il mio nuovo progetto", "Bene.")
+    assert ap._timer is not None
+    ap.flush_sincrono(timeout=2.0)
+    assert ap._timer is None
+    assert not ap._turni
+    assert "Usa Python 3.12" in memoria_fatti()

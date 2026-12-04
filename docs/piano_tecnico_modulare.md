@@ -383,3 +383,23 @@ Quando implementeremo Fase 1 e Fase 2, troverai in [uno/config.py](../../uno/con
 * **Fase 3 (Anti-esfiltrazione):**
   * Tarare il filtro deterministico su `search_web` / `leggi_pagina` su segreti `.env`, token ad alta entropia e blocchi lunghi di file locali letti nel turno, evitando il match su parole corte/comuni di `memoria.json` per prevenire falsi positivi.
 
+---
+
+## Integrazioni & Migliorie Future (da `fix_pre_fase_3_e_idee_da_integrare_in_uno_3_0.md`)
+
+Elementi non ancora implementati (esclusi quelli già inclusi nel Blocco A/B di Fase 3 come disaccoppiamento callback audio, `earcon` nel ring buffer, fix timeout/idle `live.py`, reset taint, `apprendimento.flush_sincrono()` e metriche `LATENZA` streaming):
+
+* **Backend WASAPI esplicito su Windows (`uno/audio/vad.py`, `uno/audio/tts.py`):**
+  * Da applicare solo se durante la calibrazione reale con `calibra_aec.py` il valore `AEC_DELAY_OFFSET_MS` oscilla tra un avvio e l'altro a causa di MME/DirectSound: selezionare esplicitamente l'host API Windows WASAPI (`sd.query_hostapis()`) con fallback al device di default.
+* **Client MCP (Model Context Protocol) in `uno/tools/dispatcher.py`:**
+  * Integrare l'SDK Python ufficiale `mcp` sopra il registro tool predisposto in Fase 3, per scoprire e collegare server MCP esterni (Calendar, Gmail, GitHub, ecc.) senza scrivere tool a mano.
+  * Ogni tool MCP scoperto viene registrato con metadati conservativi di default (`reads_untrusted=True`, `mutates_system=True`, `outbound_network=True`), restando soggetto a Taint Tracking, `reader.py` e conferme WYHIWR.
+* **Fase 4 Browser — Playwright MCP + Accessibility Tree (alternativa a `browser_cdp.py` da zero):**
+  * Valutare `microsoft/playwright-mcp` al posto di un client CDP scritto a mano (`websockets` + gestione DOM), sfruttando l'**Accessibility Tree** (pattern `browser-use`) invece di HTML grezzo o screenshot continui.
+  * Vincoli invariati: lancio con `--user-data-dir=<uno/data/browser_cdp_profile>` (profilo isolato), output lettura sempre filtrato da `uno/llm/reader.py` (`tools=[]`), `turno_tainted = True` e azioni click/digitazione tramite WYHIWR.
+* **Memoria a due livelli — Archivio locale SQLite FTS5 (`uno/data/archivio.db`):**
+  * Affiancare a `memoria.json` (riservato ai ~50–80 fatti stabili in `SYSTEM_PROMPT`) un archivio storico full-text su `sqlite3` FTS5 (stdlib Python, 0 VRAM, 0 token fissi) interrogabile dal modello via `memoria("cerca", query=...)`.
+* **Turn-taking & Endpointing adattivo (pattern Pipecat / LiveKit Agents):**
+  * Distinguere le pause di esitazione dalla fine reale della frase e gestire interruzioni brevi (*"sì"*, *"ok"*, *"continua"*) senza resettare l'intera conversazione.
+
+

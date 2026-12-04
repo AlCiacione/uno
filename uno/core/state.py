@@ -40,11 +40,15 @@ tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodott
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
 turno_utente = 0                      # contatore dei messaggi di Giacomo (per il tool 'conferma')
 testo_utente = ""                     # testo dell'ultimo messaggio di Giacomo
-turno_tainted = False                 # True se il turno corrente ha letto dati esterni non fidati
+turno_tainted = False                 # True se la sessione ha letto dati esterni non fidati
+taint_sources: list[str] = []         # fonti che hanno attivato il taint nella sessione
+session_read_snippets: list[str] = [] # ultimi contenuti di file locali letti (anti-esfiltrazione)
+tainted_outbound_count = 0            # chiamate outbound effettuate nel turno tainted corrente
 
 # --- Pub-sub verso la UI Tkinter (thread-safe) ---
 ui_app = None                         # riferimento all'app UI, None finche' non e' avviata
 _ui_status_queue = queue.Queue(maxsize=16)   # colori di stato in attesa di essere applicati dal main thread
+_ui_wyhiwr_queue = queue.Queue(maxsize=8)    # payload popup WYHIWR (dict=mostra, None=chiudi)
 
 # --- Stato UNO 3.0 (core asyncio) ---
 pc_state = PCState()
@@ -71,3 +75,61 @@ def poll_status():
     except queue.Empty:
         pass
     return colors
+
+
+def push_wyhiwr_ui(payload: dict | None) -> None:
+    """Chiamabile da qualunque thread: accoda richiesta apertura/chiusura popup WYHIWR."""
+    if ui_app is None:
+        return
+    try:
+        _ui_wyhiwr_queue.put_nowait(payload)
+    except queue.Full:
+        try:
+            _ui_wyhiwr_queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            _ui_wyhiwr_queue.put_nowait(payload)
+        except queue.Full:
+            pass
+
+
+def poll_wyhiwr_ui() -> list[dict | None]:
+    """Consumato dal main thread (UI) per aggiornare il popup WYHIWR."""
+    items = []
+    try:
+        while True:
+            items.append(_ui_wyhiwr_queue.get_nowait())
+    except queue.Empty:
+        pass
+    return items
+
+
+def mark_tainted(source: str) -> None:
+    """Attiva turno_tainted e registra la fonte (dedup, max 10)."""
+    global turno_tainted
+    turno_tainted = True
+    src = str(source or "esterno").strip()
+    if src and src not in taint_sources:
+        taint_sources.append(src)
+        if len(taint_sources) > 10:
+            del taint_sources[:-10]
+
+
+def record_local_read(text: str) -> None:
+    """Memorizza un estratto del file locale letto nella sessione per anti-esfiltrazione."""
+    if not text:
+        return
+    snippet = text[:2000]
+    session_read_snippets.append(snippet)
+    if len(session_read_snippets) > 10:
+        del session_read_snippets[:-10]
+
+
+def reset_taint() -> None:
+    """Azzera taint, fonti e snippet locali (chiamato a nuova sessione Live o reset manuale)."""
+    global turno_tainted, tainted_outbound_count
+    turno_tainted = False
+    tainted_outbound_count = 0
+    taint_sources.clear()
+    session_read_snippets.clear()

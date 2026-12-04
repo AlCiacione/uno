@@ -1,10 +1,11 @@
 """Suoni brevi di interfaccia generati con numpy: niente file, niente attese."""
 import numpy as np
-import sounddevice as sd
 
 from .. import config
 from ..core import state
 from ..logging_setup import logger
+from . import tts
+from .pcm import to_pcm16
 
 _SR = config.EDGE_SAMPLE_RATE
 
@@ -33,10 +34,10 @@ _SOUNDS = {
 
 
 def play(name):
-    """Non bloccante: un suono nuovo interrompe quello in corso."""
+    """Non bloccante: riproduce tramite il ring buffer TTS condiviso (cancellato da AEC)."""
     if state.muted:
         return
     try:
-        sd.play(_SOUNDS[name] * config.EARCON_VOLUME, _SR)
+        tts.play_raw_24k(to_pcm16(_SOUNDS[name] * config.EARCON_VOLUME))
     except Exception as e:  # un suono mancato non deve mai rompere il ciclo
         logger.debug(f"Earcon '{name}' fallito: {e}")

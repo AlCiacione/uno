@@ -15,43 +15,38 @@ import time
 import uuid
 
 from .. import config
-from ..core import state
+from ..agent.worker import worker
+from ..core import security, state
 from ..core.security import BLACKLISTED_EXTENSIONS, assert_path_allowed, blacklisted_dirs, is_path_blacklisted
 from ..logging_setup import tools_logger
 
 SANDBOX = os.path.realpath(config.SANDBOX_DIR)
 HOME = os.path.realpath(os.path.expanduser("~"))
 
-# --- Conferma come turno di conversazione ----------------------------------
-_attesa = None   # {"cosa": descrizione, "esegui": callable, "turno": n, "scade": t}
-_SI = {"si", "sì", "confermo", "conferma", "ok", "okay", "vai", "procedi", "certo", "fallo", "esatto", "sicuro"}
-_NO = {"no", "non", "annulla", "aspetta", "fermo", "stop", "lascia", "lasciamo"}
 
-
-def _chiedi(cosa, esegui):
-    """Mette un'operazione in attesa e dice al modello di chiedere a Giacomo."""
-    global _attesa
-    _attesa = {"cosa": cosa, "esegui": esegui, "turno": state.turno_utente,
-               "scade": time.monotonic() + config.CONFERMA_VALIDA_SECONDI}
-    return (f"IN ATTESA DI CONFERMA: chiedi a Giacomo, in una frase, se conferma: {cosa}. "
-            "Se risponde di si', chiama 'conferma'.")
+def _chiedi(cosa, esegui, tool_name="file", args=None, allow_always_binary=None):
+    """Registra una PendingAction WYHIWR in security e chiede conferma a Giacomo."""
+    security.register_pending_action(
+        tool_name,
+        args or {"cosa": cosa},
+        cosa,
+        esegui,
+        tainted_warning=state.turno_tainted,
+        taint_sources=state.taint_sources,
+        allow_always_binary=allow_always_binary,
+    )
+    return (
+        f"IN ATTESA DI CONFERMA: chiedi a Giacomo, in una frase, se conferma: {cosa}. "
+        "Se risponde di si', chiama 'conferma'."
+    )
 
 
 def conferma():
-    """Tool LLM: esegue l'operazione in attesa, solo se Giacomo ha detto si' dopo la richiesta."""
-    global _attesa
-    a = _attesa
-    if a is None or time.monotonic() > a["scade"]:
-        _attesa = None
-        return "Nessuna operazione in attesa di conferma."
-    if state.turno_utente <= a["turno"]:
-        return "Giacomo non ha ancora risposto: chiediglielo e aspetta la sua risposta."
-    parole = set(re.findall(r"\w+", state.testo_utente.lower()))
-    _attesa = None
-    if parole & _NO or not parole & _SI:
-        return f"Giacomo non ha confermato: annullato ({a['cosa']})."
-    tools_logger.info(f"[CONFERMA] eseguo: {a['cosa']}")
-    return a["esegui"]()
+    """Tool LLM: esegue l'operazione WYHIWR in attesa, solo se Giacomo ha detto si'."""
+    ok, msg = security.confirm_pending_action(source="voice", user_text=state.testo_utente)
+    if ok:
+        tools_logger.info("[CONFERMA] operazione WYHIWR eseguita")
+    return msg
 
 
 # --- Percorsi -------------------------------------------------------------
@@ -120,9 +115,10 @@ def _elimina_fuori(p):
 def _esegui(azione, p, d, contenuto):
     """Esegue un'azione gia' autorizzata. p, d: percorsi reali (d solo per sposta/copia)."""
     if azione == "leggi":
-        state.turno_tainted = True
+        state.mark_tainted(f"file:{os.path.basename(p)}")
         with open(p, encoding="utf-8", errors="replace") as f:
             testo = f.read(config.MAX_TOOL_OUTPUT_CHARS + 1)
+        state.record_local_read(testo)
         return testo[:config.MAX_TOOL_OUTPUT_CHARS] + ("\n[TRONCATO]" if len(testo) > config.MAX_TOOL_OUTPUT_CHARS else "")
     if azione in ("scrivi", "aggiungi"):
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -200,7 +196,12 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
             return _esegui(azione, p, d, contenuto)
         verbo = {"elimina": "spostare in DA ELIMINARE", "leggi": "aprire", "crea_cartella": "creare la cartella"}.get(azione, azione)
         cosa = f"{verbo} {_nome(p)}" + (f" in {_nome(d)}" if d else "")
-        return _chiedi(cosa, lambda: _esegui(azione, p, d, contenuto))
+        return _chiedi(
+            cosa,
+            lambda: _esegui(azione, p, d, contenuto),
+            tool_name="file",
+            args={"azione": azione, "percorso": p, "destinazione": d or ""},
+        )
     except Exception as e:
         return f"Errore file: {e}"
 
@@ -249,8 +250,12 @@ def _esegui_python(codice, consentiti, librerie=()):
         verbo, percorso = fuori.group(1), fuori.group(2).strip()
         if not _dentro(os.path.realpath(percorso), HOME):
             return f"Vietato: lo script voleva {verbo} {percorso}, fuori dalla cartella utente."
-        return _chiedi(f"lasciare che lo script possa {verbo} {_nome(percorso)}",
-                       lambda: _esegui_python(codice, consentiti + [percorso], librerie))
+        return _chiedi(
+            f"lasciare che lo script possa {verbo} {_nome(percorso)}",
+            lambda: _esegui_python(codice, consentiti + [percorso], librerie),
+            tool_name="python",
+            args={"codice": codice, "consentiti": consentiti + [percorso], "librerie": list(librerie)},
+        )
     vietato = re.search(r"UNO_VIETATO\|([^|]+)\|", r.stderr)
     if vietato:
         motivo = vietato.group(1)
@@ -267,19 +272,26 @@ def _esegui_python(codice, consentiti, librerie=()):
     return (uscita or "Eseguito, nessun output.")[:config.MAX_TOOL_OUTPUT_CHARS]
 
 
-def python(codice, librerie=None):
+def python(codice, librerie=None, background=False):
     """Tool LLM: esegue un piccolo script Python nella sandbox (grafici, calcoli, automazioni)."""
     librerie = [str(x).strip() for x in (librerie or []) if str(x).strip()]
     sbagliate = [x for x in librerie if not _LIBRERIA_OK.match(x)]
     if sbagliate:
         return f"Errore: nomi di libreria non validi: {sbagliate}."
+    run_fn = (
+        (lambda: worker.run_callable("python", lambda: _esegui_python(codice, [], librerie), background=True))
+        if background
+        else (lambda: _esegui_python(codice, [], librerie))
+    )
     if librerie:
         return _chiedi(
             f"installare {', '.join(librerie)} ed eseguire lo script",
-            lambda: _esegui_python(codice, [], librerie),
+            run_fn,
+            tool_name="python",
+            args={"codice": codice, "librerie": librerie, "background": bool(background)},
         )
     try:
-        return _esegui_python(codice, [], librerie)
+        return run_fn()
     except Exception as e:
         return f"Errore python: {e}"
 
@@ -306,6 +318,7 @@ SCHEMA = [
         "parameters": {"type": "object", "properties": {
             "codice": {"type": "string"},
             "librerie": {"type": "array", "items": {"type": "string"}, "description": "Altre librerie pip, se servono."},
+            "background": {"type": "boolean", "description": "True per avviare subito in background."},
         }, "required": ["codice"]}}},
     {"type": "function", "function": {
         "name": "conferma",

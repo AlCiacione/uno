@@ -215,3 +215,31 @@ def test_orchestrator_wakeword_prewarm_and_barge_in():
         finally:
             orch.stop()
             orch.join(timeout=2.0)
+
+
+def test_audio_callback_queues_nonblocking_and_proc_loop_processes(monkeypatch):
+    processed = []
+    done = threading.Event()
+
+    def fake_process(frame, adc_time=None):
+        processed.append((frame.copy(), adc_time))
+        if len(processed) >= 2:
+            done.set()
+        return frame
+
+    monkeypatch.setattr(vad, "process_input_frame", fake_process)
+    vad._proc_stop.clear()
+    t = threading.Thread(target=vad._audio_proc_loop, daemon=True)
+    t.start()
+    try:
+        f1 = np.full((160, 1), 11, dtype=np.int16)
+        f2 = np.full((160, 1), 22, dtype=np.int16)
+        vad._audio_callback(f1, 160, type("T", (), {"inputBufferAdcTime": 1.0})(), None)
+        vad._audio_callback(f2, 160, type("T", (), {"inputBufferAdcTime": 1.01})(), None)
+        assert done.wait(timeout=2.0)
+        assert len(processed) == 2
+        assert np.all(processed[0][0] == 11) and processed[0][1] == 1.0
+        assert np.all(processed[1][0] == 22) and processed[1][1] == 1.01
+    finally:
+        vad._proc_stop.set()
+        t.join(timeout=1.0)

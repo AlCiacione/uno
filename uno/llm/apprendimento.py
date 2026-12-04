@@ -106,3 +106,17 @@ def applica(esito, fatti):
     for f in (lista("stile") + lista("aggiungi"))[:config.APPRENDI_MAX_NUOVI]:
         if isinstance(f, str) and f.strip():
             tools_logger.info(f"[APPRENDIMENTO] ricorda: {f} -> {memoria('ricorda', f)}")
+
+
+def flush_sincrono(timeout: float = 3.0) -> None:
+    """Esegue subito la revisione dei turni in coda allo shutdown, entro 'timeout' secondi."""
+    global _timer
+    with _lock:
+        if _timer is not None:
+            _timer.cancel()
+            _timer = None
+        if not _turni:
+            return
+    t = threading.Thread(target=_rivedi, daemon=True, name="uno-apprendi-flush")
+    t.start()
+    t.join(timeout=timeout)

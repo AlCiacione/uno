@@ -12,6 +12,7 @@ import sounddevice as sd
 from .. import config
 from ..core import state
 from ..core.events import Priority
+from ..logging_setup import logger
 from . import tts
 from .aec import aec
 from .wakeword import WakeWordDetector
@@ -41,6 +42,9 @@ _wakeword: WakeWordDetector | None = None
 
 _input_stream = None
 _capturing = threading.Event()
+_raw_audio_queue: queue.Queue = queue.Queue(maxsize=64)
+_proc_stop = threading.Event()
+_proc_thread: threading.Thread | None = None
 
 
 def _vad_reset():
@@ -141,17 +145,45 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
 
 
 def _audio_callback(indata, frames, time_info, status):
-    """Callback PortAudio 10 ms (160 campioni int16 @ 16 kHz)."""
+    """Callback PortAudio 10 ms (160 campioni int16 @ 16 kHz): accoda soltanto, zero ONNX."""
     adc_time = getattr(time_info, "inputBufferAdcTime", None)
-    process_input_frame(indata[:, 0], adc_time=adc_time)
+    frame = indata[:, 0].copy()
+    try:
+        _raw_audio_queue.put_nowait((frame, adc_time))
+    except queue.Full:
+        try:
+            _raw_audio_queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            _raw_audio_queue.put_nowait((frame, adc_time))
+        except queue.Full:
+            pass
+
+
+def _audio_proc_loop():
+    """Thread dedicato uno-audio-proc: esegue AEC, VAD, barge-in e wake-word fuori da PortAudio."""
+    while not _proc_stop.is_set():
+        try:
+            frame, adc_time = _raw_audio_queue.get(timeout=0.1)
+        except queue.Empty:
+            continue
+        try:
+            process_input_frame(frame, adc_time=adc_time)
+        except Exception as e:
+            logger.debug(f"[AUDIO] errore process_input_frame: {e}")
 
 
 def start_audio_stream():
     """Apre l'InputStream a 10 ms (160 campioni int16 @ 16 kHz) una volta sola."""
-    global _input_stream
+    global _input_stream, _proc_thread
     if _input_stream is not None:
         return
     get_wakeword_detector()
+    _proc_stop.clear()
+    if _proc_thread is None or not _proc_thread.is_alive():
+        _proc_thread = threading.Thread(target=_audio_proc_loop, daemon=True, name="uno-audio-proc")
+        _proc_thread.start()
     _input_stream = sd.InputStream(
         samplerate=config.SAMPLE_RATE,
         channels=1,
@@ -163,9 +195,10 @@ def start_audio_stream():
 
 
 def stop_audio_stream():
-    """Ferma e chiude l'InputStream in modo sicuro allo shutdown."""
-    global _input_stream
+    """Ferma e chiude l'InputStream e il thread di processing allo shutdown."""
+    global _input_stream, _proc_thread
     _capturing.clear()
+    _proc_stop.set()
     stream = _input_stream
     _input_stream = None
     if stream is not None:
@@ -174,6 +207,15 @@ def stop_audio_stream():
             stream.close()
         except Exception:
             pass
+    while True:
+        try:
+            _raw_audio_queue.get_nowait()
+        except queue.Empty:
+            break
+    t = _proc_thread
+    _proc_thread = None
+    if t is not None and t.is_alive():
+        t.join(timeout=1.0)
 
 
 def record_with_vad(

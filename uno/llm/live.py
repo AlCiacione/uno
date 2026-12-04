@@ -23,7 +23,7 @@ from .. import config
 from ..audio import tts
 from ..core import state
 from ..logging_setup import conv_logger, logger
-from ..tools.dispatcher import ATTESA as _ATTESA, GIORNI as _GIORNI, esegui_tool as _esegui_tool
+from ..tools.dispatcher import ATTESA as _ATTESA, GIORNI as _GIORNI, esegui_tool_strutturato as _esegui_tool
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 from . import apprendimento, pensa
 from .history import ConversationManager
@@ -31,7 +31,8 @@ from .history import ConversationManager
 history = ConversationManager(config.SYSTEM_PROMPT)
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
-_ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (pensaci_bene compreso)
+_ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (turni normali)
+_ATTESA_TOOL_LENTO = 120.0   # soglia estesa mentre ci sono tool lenti pendenti (es. pensaci_bene)
 _PAUSA_GRUPPO = 0.3          # se manca turn_complete, quanto aspettare altre tool call
 _MAX_IN_PROGRESS = 90.0      # col thinking il modello puo' dire "riprovo" all'infinito senza chiudere
 # Battute d'attesa dette con la voce di Live: generate una volta e salvate, perche'
@@ -61,11 +62,16 @@ def _config(resume_handle=None):
         {"name": f["name"], "description": f.get("description", ""), "behavior": "NON_BLOCKING",
          **({"parameters": f["parameters"]} if f.get("parameters", {}).get("properties") else {})}
         for f in (t["function"] for t in TOOLS_SCHEMA)] + [{**pensa.DICHIARAZIONE, "behavior": "NON_BLOCKING"}]
+    input_transcription = (
+        {"custom_vocabulary": list(config.LIVE_CUSTOM_VOCABULARY)}
+        if config.LIVE_CUSTOM_VOCABULARY
+        else {}
+    )
     cfg = {"response_modalities": ["AUDIO"],
            "system_instruction": config.SYSTEM_PROMPT + memoria_prompt(),
            "tools": [{"function_declarations": dichiarazioni}],
            "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": config.LIVE_VOCE}}},
-           "input_audio_transcription": {}, "output_audio_transcription": {},
+           "input_audio_transcription": input_transcription, "output_audio_transcription": {},
            # Finestra scorrevole: la sessione non muore quando il contesto si riempie.
            "context_window_compression": {"sliding_window": {}},
            # Session resumption: mantiene stato e contesto fra riconnessioni / GoAway.
@@ -100,7 +106,7 @@ async def _apri():
         _sessione = await _apertura.__aenter__()
     _ultimo_uso = time.monotonic()
     if not resuming:
-        state.turno_tainted = False
+        state.reset_taint()
         turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
                  for m in history.messages[1:]
                  if m["role"] in ("user", "assistant") and m.get("content")]
@@ -137,7 +143,7 @@ async def _manda(audio16, testo):
     await _sessione.send_realtime_input(activity_end={})
 
 
-async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
+async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
     """Un turno sulla sessione (buffer o streaming): eventi in coda, ('fine', (sentito, detto)) alla fine."""
     global _turno_lock, _ultimo_uso
     _turno_lock = _turno_lock or asyncio.Lock()
@@ -204,14 +210,21 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                 if not gruppo or _sessione is None:
                     return
                 # niente 'scheduling': col thinking attivo il server lo rifiuta
+                def _payload(res):
+                    return res if isinstance(res, dict) else {"status": "ok", "retryable": False, "result": str(res)}
+
                 risposte = [types.FunctionResponse(
                     id=fid, name=nomi[fid],
-                    response={"result": f"Errore: {t.exception()}" if t.exception() else t.result()})
+                    response={"status": "error", "retryable": False, "result": f"Errore: {t.exception()}"}
+                    if t.exception()
+                    else _payload(t.result()))
                     for fid, t in gruppo]
                 attesi += 1  # prima di togliere le pendenti: il turno non deve chiudersi nel mezzo
                 await _sessione.send_tool_response(function_responses=risposte)
                 for fid, _ in gruppo:
                     pending_tools.pop(fid, None)
+                if not pending_tools and tools_attivi is not None:
+                    tools_attivi.clear()
 
         sender_task = asyncio.create_task(_invia_stream()) if chunk_queue is not None else None
         try:
@@ -227,6 +240,8 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                             t = pending_tools.pop(cid, None)
                             if t is not None:
                                 t.cancel()
+                        if not pending_tools and tools_attivi is not None:
+                            tools_attivi.clear()
                     if r.tool_call:
                         if not parlato:  # tool lento e ancora nessuna parola: battuta d'attesa
                             for fc in r.tool_call.function_calls:
@@ -240,6 +255,8 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                             tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
                             nomi[fc.id] = fc.name
                             pending_tools[fc.id] = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                        if pending_tools and tools_attivi is not None:
+                            tools_attivi.set()
                         if invio is None or invio.done():
                             invio = asyncio.create_task(_rispondi())
                         continue
@@ -281,6 +298,8 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
             await _chiudi()  # interrotto o rotto: la prossima volta si riparte da una sessione pulita
             raise
         finally:
+            if tools_attivi is not None:
+                tools_attivi.clear()
             if sender_task is not None:
                 if not sender_task.done():
                     sender_task.cancel()
@@ -289,6 +308,7 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None):
                 if t is not None and not t.done():
                     t.cancel()
             pending_tools.clear()
+            _ultimo_uso = time.monotonic()
         eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
         eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
 
@@ -297,28 +317,34 @@ def _eventi(audio16=None, testo=None, chunk_queue=None):
     """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
     q = queue.Queue()
     state.turno_utente += 1
+    mio_turno = state.turno_utente
     state.testo_utente = testo or ""
+    state.tainted_outbound_count = 0
+    tools_attivi = threading.Event()
     fut = asyncio.run_coroutine_threadsafe(
-        _turno(q, audio16=audio16, testo=testo, chunk_queue=chunk_queue), _loop
+        _turno(q, audio16=audio16, testo=testo, chunk_queue=chunk_queue, tools_attivi=tools_attivi), _loop
     )
-    limite = time.monotonic() + _ATTESA_PRIMO_AUDIO
+    ultimo_ev = time.monotonic()
     try:
         while True:
             try:
                 tipo, dato = q.get(timeout=0.05)
             except queue.Empty:
-                if state.stop_event.is_set():
+                if state.stop_event.is_set() or state.turno_utente != mio_turno:
                     return
                 if fut.done() and q.empty():
                     fut.result()  # rilancia l'errore del turno
                     raise ConnectionError("turno Live finito senza 'fine'")
-                if time.monotonic() > limite:
+                attesa_max = _ATTESA_TOOL_LENTO if tools_attivi.is_set() else _ATTESA_PRIMO_AUDIO
+                if time.monotonic() - ultimo_ev > attesa_max:
                     raise TimeoutError("Live non risponde")
                 continue
+            if state.stop_event.is_set() or state.turno_utente != mio_turno:
+                return
             if tipo == "fine":
                 _registra(*dato)
                 return
-            limite = time.monotonic() + _ATTESA_PRIMO_AUDIO
+            ultimo_ev = time.monotonic()
             yield tipo, dato
     finally:
         if not fut.done():
@@ -460,6 +486,8 @@ def chiudi_se_inattivo(max_idle_s):
     """Chiude la sessione Live se aperta e inattiva da almeno max_idle_s secondi."""
     if _sessione is None or max_idle_s <= 0:
         return False
+    if _turno_lock is not None and _turno_lock.locked():
+        return False
     if (time.monotonic() - _ultimo_uso) >= max_idle_s:
         logger.info(f"[LIVE] chiusura automatica dopo {max_idle_s}s di inattivita'")
         chiudi()
@@ -481,8 +509,9 @@ def invia_immagine(jpeg_bytes, mime_type="image/jpeg", timeout=5.0):
         from google.genai import types
         if _sessione is None:
             return False
-        await _sessione.send_realtime_input(
-            video=types.Blob(data=jpeg_bytes, mime_type=mime_type)
+        await _sessione.send_client_content(
+            turns=[{"role": "user", "parts": [types.Part(inline_data=types.Blob(data=jpeg_bytes, mime_type=mime_type))]}],
+            turn_complete=False,
         )
         return True
 

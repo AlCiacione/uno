@@ -1,10 +1,12 @@
 """Overlay Tkinter dell'interfaccia: pallino di stato sempre in primo piano."""
 import os
 import threading
+import time
 import tkinter as tk
 
 from .. import config
 from ..core import state
+from ..core.events import Priority
 
 _KEY = "#010203"          # colore chiave reso trasparente: resta visibile solo il cerchio
 _TTS_SCALE = 0.4          # la voce TTS ha RMS ~2-3x il microfono: stesso gain, meno saturazione
@@ -40,6 +42,10 @@ class StatusUI:
         self.menu.add_command(label="Esci", command=self._quit)
         self.canvas.bind("<Button-3>", self._popup)
 
+        self._wyhiwr_win = None
+        self._wyhiwr_deadline = 0.0
+        self._wyhiwr_countdown_lbl = None
+
         self._tick()
 
     def _popup(self, event):
@@ -66,16 +72,154 @@ class StatusUI:
         self.root.destroy()
         os._exit(0)  # fallback legacy senza orchestratore
 
+    def _close_wyhiwr_popup(self):
+        if self._wyhiwr_win is not None:
+            try:
+                self._wyhiwr_win.destroy()
+            except Exception:
+                pass
+        self._wyhiwr_win = None
+        self._wyhiwr_countdown_lbl = None
+        self._wyhiwr_deadline = 0.0
+
+    def _emit_wyhiwr_decision(self, kind: str, payload: dict):
+        self._close_wyhiwr_popup()
+        if state.event_bus is not None:
+            state.event_bus.emit_threadsafe(Priority.USER_VOICE, kind, payload, source="ui")
+
+    def _show_wyhiwr_popup(self, payload: dict):
+        self._close_wyhiwr_popup()
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg="#1E1E24", highlightbackground="#444455", highlightthickness=1)
+
+        action_id = payload.get("action_id", "")
+        sha_hash = payload.get("sha256_hash", "")
+        summary = payload.get("literal_summary", "")
+        tainted = bool(payload.get("tainted_warning"))
+        sources = payload.get("taint_sources") or []
+        allow_bin = payload.get("allow_always_binary")
+        ttl = float(payload.get("ttl") or config.CONFERMA_WYHIWR_TTL)
+        self._wyhiwr_deadline = time.monotonic() + ttl
+
+        frame = tk.Frame(win, bg="#1E1E24", padx=10, pady=8)
+        frame.pack(fill="both", expand=True)
+
+        if tainted:
+            src_txt = f" ({', '.join(sources[:3])})" if sources else ""
+            tk.Label(
+                frame,
+                text=f"DATI ESTERNI NON FIDATI{src_txt}",
+                bg="#B00020",
+                fg="#FFFFFF",
+                font=("Segoe UI", 8, "bold"),
+                padx=6,
+                pady=2,
+            ).pack(fill="x", pady=(0, 6))
+
+        tk.Label(
+            frame,
+            text=f"Confermi: {summary}",
+            bg="#1E1E24",
+            fg="#F5F5F5",
+            font=("Segoe UI", 9),
+            wraplength=310,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 4))
+
+        cd_lbl = tk.Label(
+            frame,
+            text=f"Scade tra {int(ttl)}s",
+            bg="#1E1E24",
+            fg="#AAAAAA",
+            font=("Segoe UI", 8),
+        )
+        cd_lbl.pack(anchor="w", pady=(0, 6))
+        self._wyhiwr_countdown_lbl = cd_lbl
+
+        btns = tk.Frame(frame, bg="#1E1E24")
+        btns.pack(fill="x")
+        tk.Button(
+            btns,
+            text="Conferma",
+            bg="#2E7D32",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=8,
+            command=lambda: self._emit_wyhiwr_decision(
+                "wyhiwr_decision",
+                {"decision": "confirm", "action_id": action_id, "sha256_hash": sha_hash},
+            ),
+        ).pack(side="left", padx=(0, 4))
+
+        if allow_bin and not tainted:
+            tk.Button(
+                btns,
+                text="Consenti sempre",
+                bg="#1565C0",
+                fg="#FFFFFF",
+                relief="flat",
+                padx=8,
+                command=lambda: self._emit_wyhiwr_decision(
+                    "wyhiwr_decision",
+                    {"decision": "allow_always", "action_id": action_id, "sha256_hash": sha_hash},
+                ),
+            ).pack(side="left", padx=(0, 4))
+
+        tk.Button(
+            btns,
+            text="Annulla",
+            bg="#444444",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=8,
+            command=lambda: self._emit_wyhiwr_decision(
+                "wyhiwr_decision",
+                {"decision": "cancel", "action_id": action_id},
+            ),
+        ).pack(side="left")
+
+        if tainted:
+            tk.Button(
+                btns,
+                text="Nuova sessione",
+                bg="#6A1B9A",
+                fg="#FFFFFF",
+                relief="flat",
+                padx=8,
+                command=lambda: self._emit_wyhiwr_decision("reset_session", {}),
+            ).pack(side="right")
+
+        win.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        pw = win.winfo_reqwidth()
+        x = max(10, sw - pw - 20)
+        y = 20 + config.UI_SIZE + 8
+        win.geometry(f"+{x}+{y}")
+        self._wyhiwr_win = win
+
     def _tick(self):
-        """Loop UI a ~30fps (after 33ms): aggiorna colore/raggio del pallino
-        leggendo lo stato condiviso, poi si ri-schedula da solo."""
+        """Loop UI a ~30fps (after 33ms): aggiorna colore/raggio del pallino e popup WYHIWR."""
         if self._quit_requested.is_set():
+            self._close_wyhiwr_popup()
             try:
                 self.root.quit()
                 self.root.destroy()
             except Exception:
                 pass
             return
+        for item in state.poll_wyhiwr_ui():
+            if item is None:
+                self._close_wyhiwr_popup()
+            elif isinstance(item, dict):
+                self._show_wyhiwr_popup(item)
+        if self._wyhiwr_win is not None and self._wyhiwr_countdown_lbl is not None:
+            rem = int(round(self._wyhiwr_deadline - time.monotonic()))
+            if rem <= 0:
+                self._close_wyhiwr_popup()
+            else:
+                self._wyhiwr_countdown_lbl.config(text=f"Scade tra {rem}s")
         for color in state.poll_status():
             self.color = color
         if self.color == config.UI_COLOR_LISTEN:

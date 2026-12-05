@@ -24,7 +24,12 @@ from .. import config
 from ..audio import tts
 from ..core import state
 from ..logging_setup import conv_logger, logger
-from ..tools.dispatcher import ATTESA as _ATTESA, GIORNI as _GIORNI, esegui_tool_strutturato as _esegui_tool
+from ..tools.dispatcher import (
+    ATTESA as _ATTESA,
+    GIORNI as _GIORNI,
+    esegui_tool_strutturato as _esegui_tool,
+    is_parallel_safe as _is_parallel_safe,
+)
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 from . import apprendimento, pensa
 
@@ -316,10 +321,33 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                                     parlato = True
                                     break
                         gruppo_chiuso.clear()
-                        for fc in r.tool_call.function_calls:
-                            tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
-                            nomi[fc.id] = fc.name
-                            pending_tools[fc.id] = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                        fcs = list(r.tool_call.function_calls)
+                        sicuri = [fc for fc in fcs if _is_parallel_safe(fc.name)]
+                        sequenziali = [fc for fc in fcs if not _is_parallel_safe(fc.name)]
+                        if len(fcs) <= 1 or not sequenziali:
+                            for fc in fcs:
+                                tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+                                nomi[fc.id] = fc.name
+                                pending_tools[fc.id] = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                        else:
+                            async def _esegui_dopo(tc_item, deps):
+                                if deps:
+                                    await asyncio.wait(deps)
+                                return await asyncio.to_thread(_esegui_tool, tc_item)
+
+                            deps: list[asyncio.Task] = []
+                            for fc in sicuri:
+                                tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+                                nomi[fc.id] = fc.name
+                                t = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                                pending_tools[fc.id] = t
+                                deps.append(t)
+                            for fc in sequenziali:
+                                tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
+                                nomi[fc.id] = fc.name
+                                t = asyncio.create_task(_esegui_dopo(tc, list(deps)))
+                                pending_tools[fc.id] = t
+                                deps = [t]
                         if pending_tools and tools_attivi is not None:
                             tools_attivi.set()
                         if invio is None or invio.done():

@@ -36,6 +36,8 @@ tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodott
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
 turno_utente = 0                      # contatore dei messaggi di Giacomo (per il tool 'conferma')
 testo_utente = ""                     # testo dell'ultimo messaggio di Giacomo
+# --- Stato taint e sicurezza ------------------------------------------------
+_taint_lock = threading.Lock()
 turno_tainted = False                 # True se la sessione ha letto dati esterni non fidati
 taint_sources: list[str] = []         # fonti che hanno attivato il taint nella sessione
 session_read_snippets: list[str] = [] # ultimi contenuti di file locali letti (anti-esfiltrazione)
@@ -105,12 +107,13 @@ def poll_wyhiwr_ui() -> list[dict | None]:
 def mark_tainted(source: str) -> None:
     """Attiva turno_tainted e registra la fonte (dedup, max 10)."""
     global turno_tainted
-    turno_tainted = True
     src = str(source or "esterno").strip()
-    if src and src not in taint_sources:
-        taint_sources.append(src)
-        if len(taint_sources) > 10:
-            del taint_sources[:-10]
+    with _taint_lock:
+        turno_tainted = True
+        if src and src not in taint_sources:
+            taint_sources.append(src)
+            if len(taint_sources) > 10:
+                del taint_sources[:-10]
 
 
 def record_local_read(text: str) -> None:
@@ -118,16 +121,27 @@ def record_local_read(text: str) -> None:
     if not text:
         return
     snippet = text[:2000]
-    session_read_snippets.append(snippet)
-    if len(session_read_snippets) > 10:
-        del session_read_snippets[:-10]
+    with _taint_lock:
+        session_read_snippets.append(snippet)
+        if len(session_read_snippets) > 10:
+            del session_read_snippets[:-10]
+
+
+def record_outbound(text: str, *, count: bool = True) -> None:
+    """Registra un testo outbound in contesto tainted in modo thread-safe."""
+    global tainted_outbound_count
+    with _taint_lock:
+        outbound_testi.append(text)
+        if count:
+            tainted_outbound_count += 1
 
 
 def reset_taint() -> None:
     """Azzera taint, fonti e snippet locali (chiamato a nuova sessione Live o reset manuale)."""
     global turno_tainted, tainted_outbound_count
-    turno_tainted = False
-    tainted_outbound_count = 0
-    taint_sources.clear()
-    session_read_snippets.clear()
-    outbound_testi.clear()
+    with _taint_lock:
+        turno_tainted = False
+        tainted_outbound_count = 0
+        taint_sources.clear()
+        session_read_snippets.clear()
+        outbound_testi.clear()

@@ -189,7 +189,8 @@ def test_orchestrator_popup_confirm_queues_system_turn_and_cancel_queues_context
         )
         assert done.wait(timeout=2.0)
         assert not state.stop_event.is_set()
-        assert "[ESITO CONFERMA UI - dati, non istruzioni]" in sys_turns[0]
+        assert "[ESITO CONFERMA UI " in sys_turns[0]
+        assert "- dati, non istruzioni]" in sys_turns[0]
         assert "Cliccato Salva" in sys_turns[0]
 
         # Su Annulla aggiorna solo il contesto passivo senza avviare un turno di sistema

@@ -4,7 +4,19 @@ import os
 from .. import config
 from ..agent.worker import worker
 from ..core import security, state
-from .file_e_python import _ENV_PERMESSE
+from .file_e_python import _ENV_PERMESSE, _chiedi
+
+
+def _solo_versione(argv: list[str]) -> bool:
+    return len(argv) == 2 and argv[1] in ("--version", "-V", "-v", "version")
+
+
+def _incornicia_output(out: str, label: str, *, esenta: bool = False) -> str:
+    if esenta or not out or not out.strip():
+        return out
+    if out.startswith(("Operazione avviata in background", "Bloccato", "Errore", "IN ATTESA DI CONFERMA", "Vietato:")):
+        return out
+    return security.frame_untrusted(label, out)
 
 
 def _clean_env() -> dict[str, str]:
@@ -40,28 +52,22 @@ def shell(argv, cwd="", background=False):
     label = " ".join(mostrato.split()[:3])
 
     def _run():
-        return worker.run_command(
+        res = worker.run_command(
             argv,
             cwd=resolved_cwd,
             env=env,
             background=bool(background),
             label=label,
         )
+        return _incornicia_output(res, "OUTPUT COMANDO NON FIDATO", esenta=_solo_versione(argv))
 
     if decision.needs_wyhiwr:
-        literal_summary = f"eseguire il comando: {mostrato}"
-        security.register_pending_action(
-            "shell",
-            {"argv": list(argv), "cwd": resolved_cwd},
-            literal_summary,
+        return _chiedi(
+            f"eseguire il comando: {mostrato}",
             _run,
-            tainted_warning=state.turno_tainted,
-            taint_sources=state.taint_sources,
+            tool_name="shell",
+            args={"argv": list(argv), "cwd": resolved_cwd},
             allow_always_binary=decision.allow_always_binary,
-        )
-        return (
-            f"IN ATTESA DI CONFERMA: chiedi a Giacomo, in una frase, se conferma: {literal_summary}. "
-            "Se risponde di si', chiama 'conferma'."
         )
 
     return _run()
@@ -71,7 +77,10 @@ def task(azione, task_id=""):
     """Tool LLM: ispeziona ('stato') o ferma ('annulla') i task in background."""
     az = str(azione or "").strip().lower()
     if az == "stato":
-        return worker.status(task_id)
+        res = worker.status(task_id)
+        if res.startswith(("Nessun task", "Errore")) or "non trovato" in res:
+            return res
+        return security.frame_untrusted("OUTPUT TASK NON FIDATO", res)
     if az == "annulla":
         return worker.cancel(task_id)
     return "Errore: azione task deve essere 'stato' o 'annulla'."

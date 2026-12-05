@@ -48,7 +48,7 @@ def test_esegui_tool_taint_gated_requires_confirmation_only_for_risky_tools(monk
     monkeypatch.setattr(
         dispatcher,
         "_chiedi",
-        lambda desc, fn: chiedi_calls.append(desc) or "IN ATTESA DI CONFERMA",
+        lambda desc, fn, **_kw: chiedi_calls.append(desc) or "IN ATTESA DI CONFERMA",
     )
     monkeypatch.setitem(dispatcher.AVAILABLE_TOOLS, "open_app", lambda app="": f"aperto {app}")
 

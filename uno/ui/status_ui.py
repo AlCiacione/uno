@@ -5,7 +5,7 @@ import time
 import tkinter as tk
 
 from .. import config
-from ..core import state
+from ..core import security, state
 from ..core.events import Priority
 
 _KEY = "#010203"          # colore chiave reso trasparente: resta visibile solo il cerchio
@@ -37,6 +37,7 @@ class StatusUI:
         self.menu = tk.Menu(self.root, tearoff=0)
         self.menu.add_checkbutton(label="Muto", variable=self.muted_var,
                                   command=lambda: setattr(state, "muted", self.muted_var.get()))
+        self.menu.add_command(label="Comandi consentiti…", command=self._apri_comandi_consentiti)
         self.menu.add_command(label="Apri log", command=lambda: os.startfile(config.LOG_DIR))
         self.menu.add_separator()
         self.menu.add_command(label="Esci", command=self._quit)
@@ -90,6 +91,7 @@ class StatusUI:
         win.attributes("-topmost", True)
         win.configure(bg="#1E1E24", highlightbackground="#444455", highlightthickness=1)
 
+        tool_name = payload.get("tool_name", "")
         action_id = payload.get("action_id", "")
         sha_hash = payload.get("sha256_hash", "")
         summary = payload.get("literal_summary", "")
@@ -180,7 +182,7 @@ class StatusUI:
             padx=8,
             command=lambda: self._emit_wyhiwr_decision(
                 "wyhiwr_decision",
-                {"decision": "confirm", "action_id": action_id, "sha256_hash": sha_hash},
+                {"decision": "confirm", "action_id": action_id, "sha256_hash": sha_hash, "tool_name": tool_name},
             ),
         ).pack(side="left", padx=(0, 4))
 
@@ -211,7 +213,7 @@ class StatusUI:
             ),
         ).pack(side="left")
 
-        if tainted:
+        if tainted and tool_name != "nuova_sessione":
             tk.Button(
                 btns,
                 text="Nuova sessione",
@@ -229,6 +231,33 @@ class StatusUI:
         y = 20 + config.UI_SIZE + 8
         win.geometry(f"+{x}+{y}")
         self._wyhiwr_win = win
+
+    def _apri_comandi_consentiti(self):
+        """Finestra per revocare i binari salvati in [Consenti sempre]."""
+        win = tk.Toplevel(self.root)
+        win.title("Comandi consentiti")
+        win.attributes("-topmost", True)
+        win.configure(bg="#1E1E24", padx=10, pady=8)
+        box = tk.Frame(win, bg="#1E1E24")
+        box.pack(fill="both", expand=True)
+
+        def _ricostruisci():
+            for child in box.winfo_children():
+                child.destroy()
+            elenco = sorted(security.load_shell_allow())
+            if not elenco:
+                tk.Label(box, text="Nessun comando consentito.", bg="#1E1E24", fg="#AAAAAA").pack(pady=4)
+                return
+            for b in elenco:
+                row = tk.Frame(box, bg="#1E1E24")
+                row.pack(fill="x", pady=2)
+                tk.Label(row, text=b, bg="#1E1E24", fg="#F5F5F5", width=22, anchor="w").pack(side="left")
+                tk.Button(
+                    row, text="Rimuovi", bg="#B00020", fg="#FFFFFF", relief="flat", padx=6,
+                    command=lambda nome=b: (security.remove_shell_allow(nome), _ricostruisci()),
+                ).pack(side="right")
+
+        _ricostruisci()
 
     def _tick(self):
         """Loop UI a ~30fps (after 33ms): aggiorna colore/raggio del pallino e popup WYHIWR."""

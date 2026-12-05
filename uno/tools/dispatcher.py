@@ -16,19 +16,20 @@ class ToolMeta:
     reads_untrusted: bool = False
     mutates_system: bool = False
     outbound_network: bool = False
+    parallel_safe: bool = False
 
 
 TOOL_METADATA: dict[str, ToolMeta] = {
-    "get_weather": ToolMeta(outbound_network=True),
-    "calculate": ToolMeta(),
+    "get_weather": ToolMeta(outbound_network=True, parallel_safe=True),
+    "calculate": ToolMeta(parallel_safe=True),
     "promemoria": ToolMeta(),
     "conferma": ToolMeta(),
     "task": ToolMeta(),
     "nuova_sessione": ToolMeta(),
-    "pensaci_bene": ToolMeta(outbound_network=True),
-    "search_web": ToolMeta(reads_untrusted=True, outbound_network=True),
-    "leggi_pagina": ToolMeta(reads_untrusted=True, outbound_network=True),
-    "wolfram_alpha": ToolMeta(outbound_network=True),
+    "pensaci_bene": ToolMeta(outbound_network=True, parallel_safe=True),
+    "search_web": ToolMeta(reads_untrusted=True, outbound_network=True, parallel_safe=True),
+    "leggi_pagina": ToolMeta(reads_untrusted=True, outbound_network=True, parallel_safe=True),
+    "wolfram_alpha": ToolMeta(outbound_network=True, parallel_safe=True),
     "open_url": ToolMeta(mutates_system=True, outbound_network=True),
     "open_app": ToolMeta(mutates_system=True),
     "python": ToolMeta(mutates_system=True),
@@ -39,6 +40,11 @@ TOOL_METADATA: dict[str, ToolMeta] = {
     "ui_control": ToolMeta(),
     "browser": ToolMeta(),
 }
+
+
+def is_parallel_safe(fn_name: str) -> bool:
+    """True solo per i tool read-only che possono girare in parallelo senza race di taint."""
+    return TOOL_METADATA.get(fn_name, ToolMeta()).parallel_safe
 
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 
@@ -129,6 +135,30 @@ def _literal_summary(fn_name: str, fn_args: dict) -> str:
 _OUTBOUND_SENZA_TETTO = {"get_weather": None, "pensaci_bene": 2000}
 
 
+_LOG_SOLO_ESITO = frozenset({
+    "pc", "file", "python", "shell", "browser", "ui_control",
+    "leggi_pagina", "search_web", "memoria", "pensaci_bene",
+})
+_LOG_KEYS_SENSIBILI = frozenset({"contenuto", "testo", "codice", "fatto"})
+
+
+def _format_args_log(fn_name: str, fn_args: dict):
+    if fn_name not in _LOG_SOLO_ESITO:
+        return fn_args
+    out = {}
+    for k, v in fn_args.items():
+        if isinstance(v, str):
+            if k == "url":
+                out[k] = v.split("?", 1)[0][:120]
+            elif k in _LOG_KEYS_SENSIBILI or len(v) > 80:
+                out[k] = f"<{len(v)} caratteri>"
+            else:
+                out[k] = v
+        else:
+            out[k] = v
+    return out
+
+
 def _classify_status(res: str) -> tuple[str, bool]:
     if res.startswith("IN ATTESA DI CONFERMA"):
         return "pending_confirmation", False
@@ -145,12 +175,23 @@ def esegui_tool_strutturato(tc) -> dict:
     """Esegue una tool_call e ritorna {'status': ..., 'retryable': bool, 'result': str}."""
     fn_name = tc["function"]["name"]
     fn_args = parse_tool_args(tc["function"]["arguments"])
-    tools_logger.info(f"CHIAMATA: {fn_name} args={fn_args}")
+    tools_logger.info(f"CHIAMATA: {fn_name} args={_format_args_log(fn_name, fn_args)}")
     if fn_name in config.SLOW_TOOLS:
         earcon.play("tool")
     fn = AVAILABLE_TOOLS.get(fn_name)
     if fn is None:
         return {"status": "error", "retryable": False, "result": f"Strumento '{fn_name}' sconosciuto."}
+
+    if fn_name == "nuova_sessione" and state.turno_tainted:
+        res = _chiedi(
+            "azzerare la sessione (dimentica tutto il contesto)",
+            lambda: fn(),
+            tool_name="nuova_sessione",
+            args={"azione": "reset"},
+            ui_only=True,
+        )
+        status, retryable = _classify_status(res)
+        return {"status": status, "retryable": retryable, "result": res}
 
     meta = TOOL_METADATA.get(
         fn_name,
@@ -197,13 +238,12 @@ def esegui_tool_strutturato(tc) -> dict:
                     voice_summary=f"leggere una pagina su {host} ({len(url)} caratteri)",
                     ui_only=True,
                 )
-                return {"status": "pending_confirmation", "retryable": False, "result": res}
+                status, retryable = _classify_status(res)
+                return {"status": status, "retryable": retryable, "result": res}
             msg = f"Bloccato per sicurezza: {reason}."
             tools_logger.warning(f"BLOCCATO {fn_name}: {msg}")
             return {"status": "blocked", "retryable": False, "result": msg}
-        state.outbound_testi.append(payload_txt)
-        if not senza_tetto:
-            state.tainted_outbound_count += 1
+        state.record_outbound(payload_txt, count=not senza_tetto)
 
     try:
         ha_librerie = (
@@ -212,7 +252,12 @@ def esegui_tool_strutturato(tc) -> dict:
             and any(str(x).strip() for x in fn_args["librerie"])
         )
         if state.turno_tainted and meta.mutates_system and not ha_librerie:
-            tool_result = _chiedi(_literal_summary(fn_name, fn_args), lambda: fn(**fn_args))
+            tool_result = _chiedi(
+                _literal_summary(fn_name, fn_args),
+                lambda: fn(**fn_args),
+                tool_name=fn_name,
+                args=fn_args,
+            )
         else:
             tool_result = fn(**fn_args)
             if meta.reads_untrusted:
@@ -227,6 +272,9 @@ def esegui_tool_strutturato(tc) -> dict:
     else:
         limite = config.MAX_TOOL_OUTPUT_CHARS
     tool_result = str(tool_result)[:limite]
-    tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
     status, retryable = _classify_status(tool_result)
+    if fn_name in _LOG_SOLO_ESITO:
+        tools_logger.info(f"RISULTATO {fn_name}: {status}, {len(tool_result)} caratteri")
+    else:
+        tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
     return {"status": status, "retryable": retryable, "result": tool_result}

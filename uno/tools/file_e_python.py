@@ -7,6 +7,7 @@ La conferma e' un normale turno di conversazione, quindi funziona dal PC come
 dal telefono: il tool mette l'operazione in attesa, Uno chiede, e 'conferma'
 la esegue solo se l'ultimo messaggio VERO di Giacomo (non il modello) dice si'."""
 import ctypes
+import hashlib
 import os
 import re
 import shutil
@@ -26,17 +27,23 @@ HOME = os.path.realpath(os.path.expanduser("~"))
 
 def _chiedi(cosa, esegui, tool_name="file", args=None, allow_always_binary=None, voice_summary=None, ui_only=False):
     """Registra una PendingAction WYHIWR in security e chiede conferma a Giacomo."""
-    security.register_pending_action(
-        tool_name,
-        args or {"cosa": cosa},
-        cosa,
-        esegui,
-        tainted_warning=state.turno_tainted,
-        taint_sources=state.taint_sources,
-        allow_always_binary=allow_always_binary,
-        voice_summary=voice_summary,
-        ui_only=ui_only,
-    )
+    try:
+        security.register_pending_action(
+            tool_name,
+            args if args is not None else {"cosa": cosa},
+            cosa,
+            esegui,
+            tainted_warning=state.turno_tainted,
+            taint_sources=state.taint_sources,
+            allow_always_binary=allow_always_binary,
+            voice_summary=voice_summary,
+            ui_only=ui_only,
+        )
+    except security.PendingBusy as e:
+        return (
+            f"Bloccato: c'e' gia' una conferma aperta ({e}). "
+            "Aspetta la risposta di Giacomo prima di chiederne un'altra."
+        )
     v_sum = voice_summary or cosa
     if ui_only:
         return (
@@ -130,6 +137,11 @@ def _esegui(azione, p, d, contenuto):
         return testo[:config.MAX_TOOL_OUTPUT_CHARS] + ("\n[TRONCATO]" if len(testo) > config.MAX_TOOL_OUTPUT_CHARS else "")
     if azione in ("scrivi", "aggiungi"):
         os.makedirs(os.path.dirname(p), exist_ok=True)
+        if azione == "scrivi" and os.path.exists(p) and not _dentro(p, SANDBOX):
+            cartella = config.DA_ELIMINARE_DIR or os.path.join(_cartella_nota("desktop"), "DA ELIMINARE")
+            os.makedirs(cartella, exist_ok=True)
+            bak = os.path.join(cartella, f"{os.path.basename(p)}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+            shutil.copy2(p, bak)
         with open(p, "w" if azione == "scrivi" else "a", encoding="utf-8") as f:
             f.write(contenuto)
         return f"Scritto {_nome(p)}."
@@ -192,9 +204,11 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
     try:
         p, p_sandbox = _risolvi(percorso)
         if azione == "elenca":
-            return _elenca(p)
+            res = _elenca(p)
+            return res if p_sandbox else security.frame_untrusted("ELENCO FILE NON FIDATO", res)
         if azione == "cerca":
-            return _cerca(p, testo or os.path.basename(percorso))
+            res = _cerca(p, testo or os.path.basename(percorso))
+            return res if p_sandbox else security.frame_untrusted("ELENCO FILE NON FIDATO", res)
         if azione not in ("leggi", "scrivi", "aggiungi", "crea_cartella", "sposta", "copia", "elimina"):
             return f"Errore: azione '{azione}' sconosciuta."
         if azione not in ("scrivi", "aggiungi", "crea_cartella") and not os.path.exists(p):
@@ -202,15 +216,33 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
         d, d_sandbox = _risolvi(destinazione) if azione in ("sposta", "copia") else (None, True)
         if p_sandbox and d_sandbox and not (state.turno_tainted and azione != "leggi"):
             return _esegui(azione, p, d, contenuto)
-        verbo = {"elimina": "spostare in DA ELIMINARE", "leggi": "aprire", "crea_cartella": "creare la cartella",
+        elimina_label = "eliminare" if p_sandbox else "spostare in DA ELIMINARE"
+        verbo = {"elimina": elimina_label, "leggi": "aprire", "crea_cartella": "creare la cartella",
                  "scrivi": "scrivere", "aggiungi": "aggiungere testo a", "sposta": "spostare",
                  "copia": "copiare"}.get(azione, azione)
         cosa = f"{verbo} {_nome(p)}" + (f" in {_nome(d)}" if d else "")
+        args = {"azione": azione, "percorso": p, "destinazione": d or ""}
+        voice_summary = None
+        ui_only = False
+        if azione in ("scrivi", "aggiungi"):
+            esiste = os.path.exists(p)
+            anteprima = contenuto[:1500]
+            cosa += (
+                f" ({len(contenuto)} caratteri"
+                f"{', SOVRASCRIVE il file esistente' if esiste and azione == 'scrivi' else ''})"
+                f": «{anteprima}{'…' if len(contenuto) > 1500 else ''}»"
+            )
+            voice_summary = f"{verbo} {_nome(p)} ({len(contenuto)} caratteri)"
+            ui_only = len(contenuto) > 200 or "\n" in contenuto
+            args["contenuto_len"] = len(contenuto)
+            args["contenuto_sha256"] = hashlib.sha256(contenuto.encode("utf-8")).hexdigest()
         return _chiedi(
             cosa,
             lambda: _esegui(azione, p, d, contenuto),
             tool_name="file",
-            args={"azione": azione, "percorso": p, "destinazione": d or ""},
+            args=args,
+            voice_summary=voice_summary,
+            ui_only=ui_only,
         )
     except Exception as e:
         return f"Errore file: {e}"
@@ -343,7 +375,7 @@ def _esegui_python(codice, consentiti, librerie=()):
             os.remove(script)
         except OSError:
             pass
-    tools_logger.info(f"[PYTHON] uscita={proc.returncode} stdout={stdout[:500]!r} stderr={stderr[-500:]!r}")
+    tools_logger.info(f"[PYTHON] uscita={proc.returncode} stdout={len(stdout)}c stderr={len(stderr)}c")
     # L'ultima occorrenza: la traccia d'errore riporta anche la riga di codice del runner.
     fuori = ([None] + list(re.finditer(r"UNO_FUORI_SANDBOX\|(\w+)\|(.+)", stderr)))[-1]
     if fuori:

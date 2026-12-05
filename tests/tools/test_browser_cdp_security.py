@@ -153,6 +153,7 @@ def test_browser_click_and_type_reverify_url_href_passwords_and_outbound(monkeyp
     state.record_local_read("contenuto molto riservato del file locale")
     assert bcdp.browser("type", elemento=503, testo="contenuto molto riservato del file locale").startswith("Bloccato")
 
+    security.clear_pending_actions()
     long_txt = "testo consentito " * 15
     res_type = bcdp.browser("type", elemento=503, testo=long_txt, invio=True)
     assert res_type.startswith("IN ATTESA DI CONFERMA")

@@ -125,6 +125,7 @@ def test_taint_blocks_learning_open_url_and_sandbox_write(tmp_path, monkeypatch)
     )["result"]
     assert res_url.startswith("IN ATTESA DI CONFERMA"), res_url
 
+    security.clear_pending_actions()
     monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(tmp_path))
     res_file = fp.file("scrivi", "tainted.txt", contenuto="x")
     assert res_file.startswith("IN ATTESA DI CONFERMA"), res_file

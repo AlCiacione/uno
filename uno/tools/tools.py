@@ -21,7 +21,7 @@ import webbrowser
 
 import requests
 
-from .. import config
+from .. import config, costi
 from ..core import security, state
 from ..logging_setup import tools_logger
 # audio.*, providers e pynput importati lazy dentro le funzioni: cosi' importare
@@ -166,6 +166,8 @@ def search_web(query):
     misurato il 27/10/2026) e la fa gia' il modello sui risultati."""
     if not config.TAVILY_API_KEY:
         return "Errore: Chiave API Tavily non configurata (TAVILY_API_KEY)."
+    if not costi.conta("tavily"):
+        return "Bloccato: tetto giornaliero delle ricerche web raggiunto."
     try:
         resp = requests.post("https://api.tavily.com/search",
                               json={"api_key": config.TAVILY_API_KEY, "query": query,
@@ -197,6 +199,8 @@ def leggi_pagina(url, domanda=""):
         return "Errore: URL non valido."
     if not config.TAVILY_API_KEY:
         return "Errore: Chiave API Tavily non configurata (TAVILY_API_KEY)."
+    if not costi.conta("tavily"):
+        return "Bloccato: tetto giornaliero delle letture web raggiunto."
     corpo = {"urls": url}
     if (domanda or "").strip():
         corpo.update(query=domanda.strip(), chunks_per_source=5)
@@ -730,6 +734,8 @@ def _schermo(domanda):
         client = providers.deepseek
         if client is None:
             return "Errore: provider vision non configurato."
+        if not costi.conta("deepseek"):
+            return "Bloccato: tetto giornaliero del provider DeepSeek raggiunto."
         # Risposta breve in testo semplice: la rielabora l'LLM principale e ogni
         # token generato qui e' latenza (misurati ~2,9 s con 400 token di markdown).
         richiesta = ((domanda or "Cosa c'è sullo schermo?")

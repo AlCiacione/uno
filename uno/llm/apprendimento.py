@@ -6,7 +6,7 @@ import json
 import threading
 from datetime import date
 
-from .. import config, providers
+from .. import config, costi, providers
 from ..logging_setup import tools_logger
 from ..tools.tools import memoria, memoria_fatti
 
@@ -73,6 +73,8 @@ def _rivedi():
     if sum(len(u) for u, _ in turni) < config.APPRENDI_MIN_CARATTERI:
         return
     if providers.deepseek is None:
+        return
+    if not costi.conta("deepseek"):
         return
     fatti = memoria_fatti()
     dialogo = "\n".join(f"Giacomo: {u}\nUno: {r}" for u, r in turni)

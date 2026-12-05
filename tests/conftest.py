@@ -7,7 +7,7 @@ import pytest
 # Disabilita il logging durante i test per non scrivere in uno/logs/*.log.
 logging.disable(logging.CRITICAL)
 
-from uno import config, providers  # noqa: E402
+from uno import config, costi, providers  # noqa: E402
 from uno.agent.worker import worker  # noqa: E402
 from uno.audio import tts, vad  # noqa: E402
 from uno.core import security, state  # noqa: E402
@@ -40,6 +40,10 @@ def _reset_module_states() -> None:
     with live._contesto_lock:
         live._contesto_pendente.clear()
     live.history.clear()
+    live._quota_fino_a = 0.0
+    live._sessione_aperta_a = 0.0
+    live._sessione_token = 0
+    costi.reset_for_tests()
     tts._sapi_latched = False
     tts._ring_buffer.clear()
     tts._earcon_buffer.clear()
@@ -60,6 +64,8 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     """Salva e ripristina lo stato globale di uno.core.state e i buffer di modulo."""
     monkeypatch.setattr(config, "SHELL_ALLOW_FILE", str(tmp_path / "shell_allow.json"))
     monkeypatch.setattr(config, "PROMEMORIA_FILE", str(tmp_path / "promemoria.json"))
+    monkeypatch.setattr(config, "CONSUMI_FILE", str(tmp_path / "consumi.json"))
+    monkeypatch.setattr(config, "LOG_FILE_METRICHE", str(tmp_path / "metriche.jsonl"))
     if "network" not in request.keywords:
         monkeypatch.setattr(providers, "deepseek", None)
     saved = {

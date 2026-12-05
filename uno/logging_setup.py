@@ -1,7 +1,9 @@
 """Configura i logger di UNO: log di debug completo più i canali dedicati a conversazioni e tool."""
+import json
 import logging
 import os
 import sys
+import time
 from logging.handlers import RotatingFileHandler
 
 from . import config
@@ -44,6 +46,20 @@ conv_logger = _channel_logger("uno.conversazioni", config.LOG_FILE_CONVERSAZIONI
                                "%(asctime)s | %(message)s", logging.INFO)
 tools_logger = _channel_logger("uno.tools", config.LOG_FILE_TOOLS,
                                 "%(asctime)s | %(message)s", logging.INFO)
+
+metriche_logger = logging.getLogger("uno.metriche")
+metriche_logger.setLevel(logging.INFO)
+metriche_logger.addHandler(_handler(config.LOG_FILE_METRICHE, "%(message)s"))
+metriche_logger.propagate = False
+
+
+def metrica(tipo: str, **campi) -> None:
+    """Registra una riga JSONL su metriche.jsonl senza bloccare o sollevare."""
+    try:
+        riga = json.dumps({"t": round(time.time(), 3), "tipo": tipo, **campi}, ensure_ascii=False)
+        metriche_logger.info(riga)
+    except Exception:
+        pass
 
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w")

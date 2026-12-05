@@ -10,7 +10,7 @@ from ..daemon.context_watcher import ContextWatcher
 from ..daemon.file_watcher import FileWatcher
 from ..daemon.notifications import NotificationsWatcher
 from ..llm import live
-from ..logging_setup import logger
+from ..logging_setup import logger, metrica
 from ..tools import browser_cdp, tools
 from . import security, state
 from .events import Event, EventBus, Priority
@@ -52,6 +52,7 @@ def run_interaction_cycle(
         tts.drain_pending()
         state.timing.clear()
         speech_enqueued = False
+        esito_turno = "errore"
         try:
             state.phase = state.AgentPhase.LISTENING
             if bip and prebuffer is None and not da_wakeword:
@@ -79,6 +80,7 @@ def run_interaction_cycle(
             try:
                 eventi = live.avvia_stream(chunk_q)
                 if state.stop_event.is_set():
+                    esito_turno = "interrotto"
                     prod.join(timeout=1.0)
                     return False
                 now = time.perf_counter()
@@ -88,22 +90,32 @@ def run_interaction_cycle(
                 state.set_status(config.UI_COLOR_SPEAK)
                 state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
                 speech_enqueued = True
+                esito_turno = "ok"
                 prod.join(timeout=1.0)
                 return True
             except live.LiveGiu as e:
                 prod.join(timeout=1.0)
-                if not live.disponibile():  # chiave rifiutata: dirlo una volta, niente tentativi a raffica
-                    state.set_status(config.UI_COLOR_ERROR)
-                    tts.say(live.motivo_non_disponibile())
+                tipo = getattr(e, "tipo", None) or live.classifica_errore(e)
+                if not live.disponibile():
+                    frase, colore, _ = live.ERRORI_LIVE.get(tipo, live.ERRORI_LIVE["altro"])
+                    if tipo not in ("chiave", "quota"):
+                        frase = live.motivo_non_disponibile() or frase
+                    state.set_status(colore)
+                    tts.say(frase)
                     speech_enqueued = True
                     return False
-                if not spoke_flag["ok"] or state.stop_event.is_set():
+                if state.stop_event.is_set():
+                    esito_turno = "interrotto"
                     return False
-                logger.warning(f"[LIVE] turno stream fallito: {e}")
-                state.set_status(config.UI_COLOR_ERROR)
-                tts.say("Live non risponde, riprova tra un attimo.")
+                if not spoke_flag["ok"]:
+                    esito_turno = "silenzio"
+                    return False
+                frase, colore, retryable = live.ERRORI_LIVE.get(tipo, live.ERRORI_LIVE["altro"])
+                logger.warning(f"[LIVE] turno stream fallito ({tipo}): {e}")
+                state.set_status(colore)
+                tts.say(frase)
                 speech_enqueued = True
-                return True
+                return retryable
 
         except Exception as e:
             state.set_status(config.UI_COLOR_ERROR)
@@ -122,6 +134,10 @@ def run_interaction_cycle(
                 state.set_status(config.UI_COLOR_IDLE)
             if "primo_audio_live" in state.timing:
                 _log_latency()
+                lat = max(0.0, state.timing["primo_audio_live"] - state.timing["fine_parlato"])
+                metrica("turno", fine_parlato_a_primo_audio=round(lat, 3), esito=esito_turno)
+            elif esito_turno in ("errore", "interrotto", "silenzio"):
+                metrica("turno", esito=esito_turno)
     return True
 
 
@@ -507,6 +523,7 @@ class Orchestrator:
 
     async def _do_proactive(self, ev: Event, text: str) -> None:
         modo = self.policy.come_consegnare(ev.priority, conversazione=self._conversazione.is_set())
+        metrica("annuncio", fonte=ev.source or ev.kind, priorita=int(ev.priority), consegna=modo.value)
         if modo == Consegna.IN_CONVERSAZIONE:
             self._accoda_lettura("urgente", None, text)
             return

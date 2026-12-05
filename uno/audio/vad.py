@@ -12,7 +12,7 @@ import sounddevice as sd
 from .. import config
 from ..core import state
 from ..core.events import Priority
-from ..logging_setup import logger
+from ..logging_setup import logger, metrica
 from . import tts
 from .aec import aec
 from .wakeword import WakeWordDetector
@@ -116,6 +116,12 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
             if _barge_vad_score(blk) >= config.BARGE_IN_VAD_THRESHOLD:
                 _barge_hits += 1
                 if _barge_hits >= config.BARGE_IN_MIN_FRAMES:
+                    metrica(
+                        "barge_in",
+                        tts_level=round(state.tts_level, 4),
+                        mic_level=round(state.mic_level, 4),
+                        hits=_barge_hits,
+                    )
                     prebuf = np.concatenate(list(_prebuffer)) if _prebuffer else np.zeros(0, dtype=np.int16)
                     with _coda_lock:
                         _barge_coda = []
@@ -138,6 +144,7 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
     if config.WAKEWORD_ENABLED and state.phase == state.AgentPhase.IDLE:
         det = get_wakeword_detector()
         if det is not None and det.available and det.detect(clean_160):
+            metrica("wakeword", source="wakeword")
             with _coda_lock:
                 _barge_coda = []
             if state.event_bus is not None:

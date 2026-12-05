@@ -5,7 +5,7 @@ import subprocess
 import threading
 import uuid
 
-from .. import config
+from .. import config, costi
 from ..core import security, state
 from ..core.events import Priority
 from ..logging_setup import tools_logger
@@ -46,6 +46,8 @@ class BackgroundWorker:
             if running >= self.max_concurrent:
                 return f"Troppi task in background attivi (max {self.max_concurrent}). Attendi o annullane uno."
             if self._day_count >= self.max_per_day:
+                return f"Limite giornaliero task in background raggiunto ({self.max_per_day})."
+            if self.max_per_day == config.WORKER_MAX_PER_DAY and not costi.conta("task"):
                 return f"Limite giornaliero task in background raggiunto ({self.max_per_day})."
             self._day_count += 1
             return None

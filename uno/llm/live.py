@@ -14,16 +14,17 @@ import os
 import random
 import json
 import queue
+import socket
 import threading
 import time
 from datetime import datetime
 
 import numpy as np
 
-from .. import config
+from .. import config, costi
 from ..audio import tts
 from ..core import state
-from ..logging_setup import conv_logger, logger
+from ..logging_setup import conv_logger, logger, metrica
 from ..tools.dispatcher import (
     ATTESA as _ATTESA,
     GIORNI as _GIORNI,
@@ -85,8 +86,14 @@ class ChiaveErrata(Exception):
     """Google ha rifiutato la chiave Gemini: ritentare non serve."""
 
 
+_chiave_errata = False
+_quota_fino_a = 0.0
+_sessione_aperta_a = 0.0
+_sessione_token = 0
+
+
 def disponibile():
-    return bool(config.GEMINI_API_KEY) and not _chiave_errata
+    return bool(config.GEMINI_API_KEY) and not _chiave_errata and time.monotonic() >= _quota_fino_a and costi.sotto_tetto("live_tokens")
 
 
 def motivo_non_disponibile():
@@ -95,12 +102,65 @@ def motivo_non_disponibile():
         return "Chiave Gemini mancante: impossibile avviare Live."
     if _chiave_errata:
         return "La chiave Gemini non è valida: controlla GEMINI_API_KEY nel file .env e riavviami."
+    if time.monotonic() < _quota_fino_a:
+        return "Ho finito la quota di Gemini per ora."
+    if not costi.sotto_tetto("live_tokens"):
+        return "Tetto giornaliero dei token di Live raggiunto."
     return ""
 
 
 def _e_errore_chiave(e: BaseException) -> bool:
     testo = str(e).lower()
     return any(k in testo for k in ("api key not valid", "api_key_invalid", "api key expired", "invalid api key"))
+
+
+ERRORI_LIVE = {
+    "rete": ("Sono senza rete.", config.UI_COLOR_WARN, True),
+    "chiave": ("La chiave di Gemini non funziona.", config.UI_COLOR_ERROR, False),
+    "quota": ("Ho finito la quota di Gemini per ora.", config.UI_COLOR_ERROR, False),
+    "server": ("Google non risponde, riprovo.", config.UI_COLOR_WARN, True),
+    "altro": ("Qualcosa non va con Live, guarda il log.", config.UI_COLOR_ERROR, True),
+}
+
+
+def classifica_errore(e: BaseException) -> str:
+    """Classifica un errore Live/WebSocket/HTTP in rete | chiave | quota | server | altro."""
+    visti: set[int] = set()
+    coda: list[BaseException] = [e]
+    while coda:
+        cur = coda.pop(0)
+        if id(cur) in visti:
+            continue
+        visti.add(id(cur))
+        for nxt in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None)):
+            if nxt is not None:
+                coda.append(nxt)
+
+        if _e_errore_chiave(cur):
+            return "chiave"
+        code = getattr(cur, "code", None) or getattr(cur, "status_code", None)
+        if code is None:
+            resp = getattr(cur, "response", None)
+            code = getattr(resp, "status_code", None) if resp is not None else None
+        if code in (401, 403, 1008):
+            return "chiave"
+        if code == 429:
+            return "quota"
+        if code == 1011 or (isinstance(code, int) and 500 <= code < 600):
+            return "server"
+
+        msg = str(cur).lower()
+        if any(k in msg for k in ("resource_exhausted", "quota", "429", "rate limit")):
+            return "quota"
+        if any(k in msg for k in ("401", "403", "1008", "permission_denied", "unauthorized")):
+            return "chiave"
+        if any(k in msg for k in ("503", "500", "502", "504", "1011", "unavailable", "internal error", "overloaded")):
+            return "server"
+        if isinstance(cur, (ConnectionError, socket.gaierror, TimeoutError)) or any(
+            k in msg for k in ("getaddrinfo", "network", "connection", "timed out", "unreachable", "dns", "offline")
+        ):
+            return "rete"
+    return "altro"
 
 
 def _config(resume_handle=None):
@@ -130,7 +190,7 @@ def _config(resume_handle=None):
 
 
 async def _apri():
-    global _sessione, _apertura, _ultimo_uso, _resume_handle
+    global _sessione, _apertura, _ultimo_uso, _resume_handle, _sessione_aperta_a, _sessione_token
     from google import genai
     t0 = time.perf_counter()
     # Live sta solo su v1beta: col default dell'SDK 3.x la connessione da' 404.
@@ -155,6 +215,8 @@ async def _apri():
         _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config(None))
         _sessione = await _apertura.__aenter__()
     _ultimo_uso = time.monotonic()
+    _sessione_aperta_a = _ultimo_uso
+    _sessione_token = 0
     if not resuming:
         # La contaminazione si azzera solo se la sessione parte davvero vuota: dopo
         # un'interruzione si rimanda la history, che puo' contenere dati esterni letti.
@@ -171,11 +233,19 @@ async def _apri():
 async def _chiudi(dimentica=False):
     """Chiude la sessione; con dimentica=True scarta anche l'handle di ripresa, cosi' la
     prossima sessione e' nuova davvero (dopo un'interruzione o un reset)."""
-    global _sessione, _apertura, _resume_handle
+    global _sessione, _apertura, _resume_handle, _sessione_aperta_a, _sessione_token
     a = _apertura
     _sessione = _apertura = None
     if dimentica:
         _resume_handle = None
+    if _sessione_aperta_a > 0:
+        metrica(
+            "live_sessione",
+            durata=round(time.monotonic() - _sessione_aperta_a, 1),
+            token_totali=_sessione_token,
+        )
+        _sessione_aperta_a = 0.0
+        _sessione_token = 0
     if a is not None:
         try:
             await a.__aexit__(None, None, None)
@@ -193,7 +263,7 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
 
     In streaming il turno sul server parte solo col primo blocco di parlato: un ciclo
     di ascolto senza parole non apre nulla e non lascia tracce nel contesto."""
-    global _turno_lock, _ultimo_uso
+    global _turno_lock, _ultimo_uso, _sessione_token
     _turno_lock = _turno_lock or asyncio.Lock()
     async with _turno_lock:
         _ultimo_uso = time.monotonic()
@@ -214,11 +284,12 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                 break
             except Exception as e:
                 await _chiudi()
-                if tentativo == 2 or isinstance(e, ChiaveErrata):
+                if tentativo == 2 or isinstance(e, ChiaveErrata) or classifica_errore(e) in ("chiave", "quota"):
                     raise
 
         from google.genai import types
         fx, sentito, detto, attesi, parlato = tts._EffettoVoce(), [], [], 1, False
+        turn_tokens = 0
         pending_tools: dict[str, asyncio.Task] = {}  # id -> esecuzione, finche' la risposta non parte
         nomi: dict[str, str] = {}
         gruppo_chiuso = asyncio.Event()  # turn_complete dopo le tool call: il gruppo e' completo
@@ -300,6 +371,10 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                     attesi = 0  # nessun parlato: nessun turno sul server, niente da ricevere
             while attesi > 0 or pending_tools:
                 async for r in _sessione.receive():
+                    um = getattr(r, "usage_metadata", None)
+                    tot = getattr(um, "total_token_count", None) if um is not None else None
+                    if isinstance(tot, int) and tot > turn_tokens:
+                        turn_tokens = tot
                     if getattr(r, "session_resumption_update", None):
                         upd = r.session_resumption_update
                         if getattr(upd, "resumable", False) and getattr(upd, "new_handle", None):
@@ -411,6 +486,9 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                     t.cancel()
             pending_tools.clear()
             _ultimo_uso = time.monotonic()
+            if turn_tokens > 0:
+                _sessione_token += turn_tokens
+                costi.conta("live_tokens", turn_tokens)
         if parlato:  # la coda dell'effetto solo se c'e' stata voce: un turno vuoto resta senza audio
             eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
         eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
@@ -487,8 +565,16 @@ def _avvia_gen(gen, label):
             if ev[0] == "audio":
                 return _riprendi(prima, gen)
     except Exception as e:
-        logger.warning(f"[LIVE] {label} fallito prima dell'audio ({e!r}): ripiego")
-        raise LiveGiu(str(e)) from e
+        global _chiave_errata, _quota_fino_a
+        tipo = classifica_errore(e)
+        if tipo == "chiave":
+            _chiave_errata = True
+        elif tipo == "quota":
+            _quota_fino_a = time.monotonic() + 600.0
+        logger.warning(f"[LIVE] {label} fallito prima dell'audio ({tipo}, {e!r}): ripiego")
+        err = LiveGiu(str(e))
+        err.tipo = tipo
+        raise err from e
     if state.stop_event.is_set():
         return iter(prima)
     raise LiveGiu("nessun audio")

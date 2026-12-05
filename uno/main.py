@@ -1,4 +1,7 @@
 """Entry point UNO 3.0: avvia core asyncio (uno-core), audio e UI Tkinter su main thread."""
+import os
+import subprocess
+
 from pynput import keyboard
 
 from . import config
@@ -21,12 +24,42 @@ def _gia_avviato():
     return k32.GetLastError() == 183
 
 
+def _log_avvio():
+    """Riga di contesto all'avvio: commit, dispositivi audio, modello e funzioni attive."""
+    try:
+        repo = os.path.dirname(config.BASE_DIR)
+        r = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo, capture_output=True, text=True, timeout=2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        rev = r.stdout.strip() if r.returncode == 0 else "n/d"
+    except Exception:
+        rev = "n/d"
+    in_dev = out_dev = "n/d"
+    try:
+        import sounddevice as sd
+        d_in, d_out = sd.default.device
+        devs = sd.query_devices()
+        if isinstance(d_in, int) and 0 <= d_in < len(devs):
+            in_dev = f"{devs[d_in]['name']}@{int(devs[d_in]['default_samplerate'])}"
+        if isinstance(d_out, int) and 0 <= d_out < len(devs):
+            out_dev = f"{devs[d_out]['name']}@{int(devs[d_out]['default_samplerate'])}"
+    except Exception:
+        pass
+    logger.info(
+        f"[AVVIO] rev={rev} live={config.LIVE_MODEL} aec={config.AEC_ENABLED} "
+        f"ww={config.WAKEWORD_ENABLED} in={in_dev!r} out={out_dev!r}"
+    )
+
+
 def main():
     """Avvia audio, TTS, orchestratore uno-core e UI Tkinter (main thread)."""
     if _gia_avviato():
         logger.warning("UNO e' gia' acceso: questa seconda istanza si chiude")
         return
 
+    _log_avvio()
     vad.start_audio_stream()
     tts.start_worker()
 

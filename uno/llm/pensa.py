@@ -9,7 +9,7 @@ import os
 import threading
 from datetime import date
 
-from .. import config
+from .. import config, costi
 from ..logging_setup import logger, tools_logger
 
 _CONTATORE = os.path.join(config.DATA_DIR, "pensaci_bene.json")
@@ -55,6 +55,7 @@ def _hydrogen(domanda):
 
 def _deepseek(domanda):
     from .. import providers
+    costi.conta("deepseek")
     r = providers.deepseek.chat.completions.create(
         model=config.DEEPSEEK_MODEL, max_tokens=4000, timeout=90,
         messages=[{"role": "system", "content": _ISTRUZIONI}, {"role": "user", "content": domanda}],

@@ -1,5 +1,5 @@
 """Dual-LLM Lettore Isolato (nessun tool): riassume input esterni non fidati senza poter eseguire tool."""
-from .. import config, providers
+from .. import config, costi, providers
 from ..logging_setup import tools_logger
 
 _SYSTEM_READER = (
@@ -25,6 +25,8 @@ def riassumi_non_fidato(
 
     client = providers.deepseek
     if client is None:
+        return testo[:limite]
+    if not costi.conta("deepseek"):
         return testo[:limite]
 
     prompt_utente = f"Fonte: {fonte}\n"

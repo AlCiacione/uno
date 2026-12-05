@@ -1,12 +1,13 @@
 """Dispatcher unico dei tool per UNO 3.0 (usato da Gemini Live)."""
 from dataclasses import dataclass
 import json
+import time
 import urllib.parse
 
 from .. import config
 from ..audio import earcon
 from ..core import security, state
-from ..logging_setup import tools_logger
+from ..logging_setup import metrica, tools_logger
 from .file_e_python import _chiedi
 from .tools import AVAILABLE_TOOLS
 
@@ -173,6 +174,7 @@ def _classify_status(res: str) -> tuple[str, bool]:
 
 def esegui_tool_strutturato(tc) -> dict:
     """Esegue una tool_call e ritorna {'status': ..., 'retryable': bool, 'result': str}."""
+    t0 = time.perf_counter()
     fn_name = tc["function"]["name"]
     fn_args = parse_tool_args(tc["function"]["arguments"])
     tools_logger.info(f"CHIAMATA: {fn_name} args={_format_args_log(fn_name, fn_args)}")
@@ -180,6 +182,7 @@ def esegui_tool_strutturato(tc) -> dict:
         earcon.play("tool")
     fn = AVAILABLE_TOOLS.get(fn_name)
     if fn is None:
+        metrica("tool", nome=fn_name, durata=0.0, status="error")
         return {"status": "error", "retryable": False, "result": f"Strumento '{fn_name}' sconosciuto."}
 
     if fn_name == "nuova_sessione" and state.turno_tainted:
@@ -191,6 +194,7 @@ def esegui_tool_strutturato(tc) -> dict:
             ui_only=True,
         )
         status, retryable = _classify_status(res)
+        metrica("tool", nome=fn_name, durata=round(time.perf_counter() - t0, 3), status=status)
         return {"status": status, "retryable": retryable, "result": res}
 
     meta = TOOL_METADATA.get(
@@ -273,6 +277,7 @@ def esegui_tool_strutturato(tc) -> dict:
         limite = config.MAX_TOOL_OUTPUT_CHARS
     tool_result = str(tool_result)[:limite]
     status, retryable = _classify_status(tool_result)
+    metrica("tool", nome=fn_name, durata=round(time.perf_counter() - t0, 3), status=status)
     if fn_name in _LOG_SOLO_ESITO:
         tools_logger.info(f"RISULTATO {fn_name}: {status}, {len(tool_result)} caratteri")
     else:

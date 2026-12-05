@@ -16,6 +16,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 LOG_FILE_FULL = os.path.join(LOG_DIR, "full_debug.log")               # log di debug completo (tutti i canali)
 LOG_FILE_CONVERSAZIONI = os.path.join(LOG_DIR, "conversazioni.log")   # solo turni utente/assistente
 LOG_FILE_TOOLS = os.path.join(LOG_DIR, "tool_e_comandi.log")          # solo chiamate a tool/comandi
+LOG_FILE_METRICHE = os.path.join(LOG_DIR, "metriche.jsonl")           # eventi strutturati JSONL (B1)
 LOG_MAX_BYTES = 5 * 1024 * 1024       # dimensione massima di un file di log prima della rotazione
 LOG_BACKUP_COUNT = 3                  # quanti file ruotati tenere in archivio
 
@@ -105,6 +106,9 @@ APPRENDI_MODEL = DEEPSEEK_MODEL
 
 PROMEMORIA_FILE = os.path.join(DATA_DIR, "promemoria.json")
 PROMEMORIA_POLL_SECONDS = 10          # ogni quanto controllare se un processo e' terminato
+CONSUMI_FILE = os.path.join(DATA_DIR, "consumi.json")
+TETTI_GIORNO = {"live_tokens": 500_000, "tavily": 60, "deepseek": 200, "task": 50}
+PREZZI_UNITARI = {"live_tokens": 0.0, "tavily": 0.0, "deepseek": 0.0}  # stima spesa da uno/metriche.py
 PC_VOLUME_STEP = 5                    # pressioni del tasto volume per comando (~2% l'una)
 
 # Vision per il tool 'pc' (schermo): usa DeepSeek 4.1 Flash (~0,8 s).
@@ -137,6 +141,7 @@ UI_COLOR_IDLE = "#333333"
 UI_COLOR_LISTEN = "#00FF00"
 UI_COLOR_SPEAK = "#0088FF"
 UI_COLOR_THINK = "#FFAA00"
+UI_COLOR_WARN = "#FFA000"
 UI_COLOR_ERROR = "#FF0000"
 UI_SIZE = 40                          # lato della finestra del pallino, in pixel
 UI_PULSE_GAIN = 8.0                   # quanto il pallino si gonfia col volume (regola a occhio)

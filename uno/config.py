@@ -103,6 +103,7 @@ APPRENDI_MIN_CARATTERI = 40           # sotto questa quantita' di parlato di Gia
 APPRENDI_MAX_NUOVI = 4                # fatti nuovi al massimo per revisione (stile per primi)
 APPRENDI_MODEL = DEEPSEEK_MODEL
 
+PROMEMORIA_FILE = os.path.join(DATA_DIR, "promemoria.json")
 PROMEMORIA_POLL_SECONDS = 10          # ogni quanto controllare se un processo e' terminato
 PC_VOLUME_STEP = 5                    # pressioni del tasto volume per comando (~2% l'una)
 

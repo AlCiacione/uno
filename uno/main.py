@@ -9,7 +9,7 @@ from .core.events import Priority
 from .core.orchestrator import Orchestrator
 from .llm import apprendimento, live
 from .logging_setup import logger
-from .tools import browser_cdp, ui_control
+from .tools import browser_cdp, tools, ui_control
 from .ui.status_ui import StatusUI
 
 
@@ -34,6 +34,7 @@ def main():
     orch = Orchestrator()
     state.event_bus = orch.bus
     orch.start()
+    tools.carica_promemoria()
 
     earcon.play("avvio")
     listener = keyboard.GlobalHotKeys({

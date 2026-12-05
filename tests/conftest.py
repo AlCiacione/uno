@@ -12,7 +12,7 @@ from uno.agent.worker import worker  # noqa: E402
 from uno.audio import tts, vad  # noqa: E402
 from uno.core import security, state  # noqa: E402
 from uno.llm import apprendimento, live  # noqa: E402
-from uno.tools import browser_cdp, ui_control  # noqa: E402
+from uno.tools import browser_cdp, tools, ui_control  # noqa: E402
 
 
 def _drain_queue(q: queue.Queue) -> None:
@@ -34,6 +34,7 @@ def _reset_module_states() -> None:
     security.clear_pending_actions()
     state.reset_taint()
     worker.reset_for_tests()
+    tools.reset_promemoria_for_tests()
     ui_control.reset_for_tests()
     browser_cdp.reset_for_tests()
     with live._contesto_lock:
@@ -58,6 +59,7 @@ def _reset_module_states() -> None:
 def _isolate_global_state(request, tmp_path, monkeypatch):
     """Salva e ripristina lo stato globale di uno.core.state e i buffer di modulo."""
     monkeypatch.setattr(config, "SHELL_ALLOW_FILE", str(tmp_path / "shell_allow.json"))
+    monkeypatch.setattr(config, "PROMEMORIA_FILE", str(tmp_path / "promemoria.json"))
     if "network" not in request.keywords:
         monkeypatch.setattr(providers, "deepseek", None)
     saved = {

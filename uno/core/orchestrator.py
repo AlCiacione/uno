@@ -11,7 +11,7 @@ from ..daemon.file_watcher import FileWatcher
 from ..daemon.notifications import NotificationsWatcher
 from ..llm import live
 from ..logging_setup import logger
-from ..tools import browser_cdp
+from ..tools import browser_cdp, tools
 from . import security, state
 from .events import Event, EventBus, Priority
 from .policy import Consegna, PolicyEngine
@@ -529,6 +529,8 @@ class Orchestrator:
                 break
             except asyncio.TimeoutError:
                 pass
+
+            await asyncio.to_thread(tools.controlla_promemoria_scaduti)
 
             res = self.policy.peek_deferred_ready()
             if res is not None:

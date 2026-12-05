@@ -688,3 +688,122 @@ def test_d15_is_self_mic_entry_matches_venv_and_base_exe(monkeypatch):
     assert cw._is_self_mic_entry(r"C:#proj#uno 3.0#.venv#Scripts#python.exe") is True
     assert cw._is_self_mic_entry(r"C:#Program Files#Discord#Discord.exe") is False
     cw._self_exe_paths.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# A3 (F41, F43, F44): promemoria persistenti, alle, ogni_giorno, rimanda
+# ---------------------------------------------------------------------------
+def test_a3_promemoria_save_reload_offline_summary_and_corrupted(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    pfile = tmp_path / "promemoria.json"
+    monkeypatch.setattr(config, "PROMEMORIA_FILE", str(pfile))
+    avvisi = []
+    monkeypatch.setattr(tools, "_avvisa", avvisi.append)
+
+    # Timer decimale (0.25 min = 15 s) + timer futuro
+    r1 = tools.promemoria("timer", "0.25", "controlla caffe")
+    assert r1.startswith("Impostato timer 1") and "15 secondi" in r1
+    r2 = tools.promemoria("timer", "60", "riunione")
+    assert r2.startswith("Impostato timer 2")
+    assert pfile.exists()
+
+    # Simula riavvio dopo 20 s: il primo e' scaduto a UNO spento, il secondo resta attivo
+    t_now = time.time() + 20.0
+    tools.reset_promemoria_for_tests()
+    summary = tools.carica_promemoria(now=t_now)
+    assert summary is not None and "Mentre ero spento:" in summary and "controlla caffe" in summary
+    assert avvisi == [summary]
+    assert "riunione" in tools.promemoria("elenco") and "controlla caffe" not in tools.promemoria("elenco")
+
+    # Nuovo timer prende id 3 (non collide con id 2 ricaricato)
+    r3 = tools.promemoria("timer", "5", "terzo")
+    assert r3.startswith("Impostato timer 3")
+
+    # File corrotto -> spostato in .corrotto e riparte pulito
+    tools.reset_promemoria_for_tests()
+    pfile.write_text("{json rotto", encoding="utf-8")
+    assert tools.carica_promemoria(now=t_now) is None
+    corrotti = list(Path(tmp_path).glob("promemoria.json.*.corrotto"))
+    assert len(corrotti) == 1
+    assert json.loads(json.dumps({"ok": True}))["ok"] is True
+
+
+def test_a3_promemoria_alle_rimanda_and_same_second_combine(monkeypatch):
+    avvisi = []
+    monkeypatch.setattr(tools, "_avvisa", avvisi.append)
+
+    # 'alle' con data esplicita nel passato viene rifiutato
+    assert tools.promemoria("alle", "2020-01-01 08:30", "vecchio").startswith("Errore")
+
+    # 'alle' HH:MM e YYYY-MM-DD HH:MM accettati
+    res_hm = tools.promemoria("alle", "23:59", "chiamare Marco")
+    assert res_hm.startswith("Impostato timer")
+    res_full = tools.promemoria("alle", "2099-01-02 09:15", "futuro")
+    assert res_full.startswith("Impostato timer")
+
+    # Due promemoria scaduti nello stesso tick -> un solo _avvisa combinato
+    t_base = 2_000_000_000.0
+    with tools._timer_lock:
+        tools._timer_attivi.clear()
+        tools._timer_attivi[1] = {"id": 1, "quando": t_base - 1, "testo": "pasta", "ripeti": None, "ora": None, "last_fired_date": None}
+        tools._timer_attivi[2] = {"id": 2, "quando": t_base, "testo": "forno", "ripeti": None, "ora": None, "last_fired_date": None}
+    frasi = tools.controlla_promemoria_scaduti(now=t_base)
+    assert len(frasi) == 2
+    assert len(avvisi) == 1 and "pasta" in avvisi[0] and "forno" in avvisi[0]
+
+    # rimanda dopo lo scatto usa _ultimo_scaduto (anche se _timer_attivi e' vuoto)
+    monkeypatch.setattr(tools.time, "time", lambda: t_base + 5)
+    rim = tools.promemoria("rimanda", "")  # default 10 minuti
+    assert rim.startswith("Impostato timer") and "forno" in rim
+
+
+def test_a3_ogni_giorno_dst_spring_forward_and_fall_back(monkeypatch):
+    from datetime import datetime, timedelta, tzinfo
+
+    class _RomeDST(tzinfo):
+        """Europe/Rome semplificata per il 2026: legale da 2026-03-29 01:00 UTC a 2026-10-25 01:00 UTC."""
+        def _in_dst(self, dt):
+            start = datetime(2026, 3, 29, 2, 0)  # muro: salta 02:00->03:00
+            end = datetime(2026, 10, 25, 3, 0)
+            naive = dt.replace(tzinfo=None)
+            if naive < start or naive >= end:
+                return False
+            if datetime(2026, 10, 25, 2, 0) <= naive < end:
+                return dt.fold == 0
+            return True
+
+        def utcoffset(self, dt):
+            return timedelta(hours=2 if self._in_dst(dt) else 1)
+
+        def dst(self, dt):
+            return timedelta(hours=1 if self._in_dst(dt) else 0)
+
+        def tzname(self, dt):
+            return "CEST" if self._in_dst(dt) else "CET"
+
+    rome = _RomeDST()
+    avvisi = []
+    monkeypatch.setattr(tools, "_avvisa", avvisi.append)
+
+    # 1) Cambio d'ora primaverile (29/03/2026): 08:30 resta alle 08:30 locali (+23h reali)
+    t_before_spring = datetime(2026, 3, 28, 8, 30, tzinfo=rome).timestamp()
+    next_spring = tools._prossima_occorrenza_giornaliera("08:30", dopo_ts=t_before_spring, tz=rome, last_fired_date="2026-03-28")
+    dt_spring = datetime.fromtimestamp(next_spring, tz=rome)
+    assert (dt_spring.year, dt_spring.month, dt_spring.day, dt_spring.hour, dt_spring.minute) == (2026, 3, 29, 8, 30)
+    assert (next_spring - t_before_spring) == 23 * 3600
+
+    # 2) Cambio d'ora autunnale (25/10/2026): promemoria alle 02:30 non scatta due volte nello stesso giorno
+    t_fold0 = datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=0).timestamp()
+    t_fold1 = datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=1).timestamp()
+    with tools._timer_lock:
+        tools._timer_attivi.clear()
+        tools._timer_attivi[1] = {
+            "id": 1, "quando": t_fold0, "testo": "test fall-back",
+            "ripeti": "giornaliero", "ora": "02:30", "last_fired_date": None,
+        }
+    assert len(tools.controlla_promemoria_scaduti(now=t_fold0, tz=rome)) == 1
+    assert tools.controlla_promemoria_scaduti(now=t_fold1, tz=rome) == []
+    dt_next = datetime.fromtimestamp(tools._timer_attivi[1]["quando"], tz=rome)
+    assert (dt_next.month, dt_next.day, dt_next.hour, dt_next.minute) == (10, 26, 2, 30)

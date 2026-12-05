@@ -5,6 +5,7 @@ espongono il dispatch e lo schema per l'LLM."""
 import ast
 import base64
 import ctypes
+from datetime import datetime, timedelta, timezone
 import functools
 import json
 import math
@@ -313,21 +314,182 @@ def _attendi_fine(nome, frase):
 
 
 _timer_lock = threading.Lock()
-_timer_attivi: dict[int, dict] = {}  # numero -> {"timer", "fine" (time.time), "testo"}
+_timer_attivi: dict[int, dict] = {}  # id -> {"id", "quando", "testo", "ripeti", "ora", "last_fired_date"}
 _timer_numero = 0
+_ultimo_scaduto: tuple[float, str] | None = None  # (epoch, testo) dell'ultimo scaduto per 'rimanda'
 
 
-def _scade(numero, frase):
+def _dt_locale(ts: float, tz=None) -> datetime:
+    return datetime.fromtimestamp(ts, tz=tz) if tz is not None else datetime.fromtimestamp(ts)
+
+
+def _ts_locale(d_date, h: int, m: int, tz=None) -> float:
+    if tz is not None:
+        cand = datetime(d_date.year, d_date.month, d_date.day, h, m, tzinfo=tz, fold=0)
+        return cand.astimezone(timezone.utc).astimezone(tz).timestamp()
+    return datetime(d_date.year, d_date.month, d_date.day, h, m, fold=0).timestamp()
+
+
+def _parse_hhmm(valore: str) -> tuple[int, int] | None:
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", valore.strip())
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return hh, mm
+    return None
+
+
+def _prossima_occorrenza_giornaliera(
+    ora_str: str,
+    *,
+    dopo_ts: float,
+    tz=None,
+    last_fired_date: str | None = None,
+) -> float:
+    parsed = _parse_hhmm(ora_str)
+    if parsed is None:
+        raise ValueError(f"Orario non valido: {ora_str!r}")
+    hh, mm = parsed
+    dopo_dt = _dt_locale(dopo_ts, tz=tz)
+    for offset in range(3):
+        giorno = (dopo_dt + timedelta(days=offset)).date()
+        if last_fired_date and giorno.strftime("%Y-%m-%d") == last_fired_date:
+            continue
+        ts = _ts_locale(giorno, hh, mm, tz=tz)
+        if ts > dopo_ts:
+            return ts
+    return dopo_ts + 86400
+
+
+def _promemoria_salva_locked() -> None:
+    """Col _timer_lock preso. Scrittura atomica su config.PROMEMORIA_FILE."""
+    path = config.PROMEMORIA_FILE
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    payload = {
+        "versione": 1,
+        "items": [dict(_timer_attivi[k]) for k in sorted(_timer_attivi)],
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _promemoria_carica_locked() -> list[dict]:
+    """Col _timer_lock preso. File corrotto -> backup .corrotto e lista vuota."""
+    path = config.PROMEMORIA_FILE
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+            raise ValueError("formato promemoria non valido")
+        items = []
+        for it in raw["items"]:
+            if not isinstance(it, dict) or "id" not in it or "quando" not in it:
+                raise ValueError("voce promemoria incompleta")
+            items.append({
+                "id": int(it["id"]),
+                "quando": float(it["quando"]),
+                "testo": str(it.get("testo") or ""),
+                "ripeti": it.get("ripeti") if it.get("ripeti") in (None, "giornaliero") else None,
+                "ora": str(it["ora"]) if it.get("ora") else None,
+                "last_fired_date": str(it["last_fired_date"]) if it.get("last_fired_date") else None,
+            })
+        return items
+    except (ValueError, KeyError, TypeError) as e:
+        backup = f"{path}.{int(time.time())}.corrotto"
+        tools_logger.warning(f"[PROMEMORIA] file corrotto ({e}): spostato in {backup}")
+        os.replace(path, backup)
+        return []
+
+
+def reset_promemoria_for_tests() -> None:
+    """Azzera i promemoria in memoria tra i test."""
+    global _timer_numero, _ultimo_scaduto
     with _timer_lock:
-        _timer_attivi.pop(numero, None)
-    _avvisa(frase)
+        _timer_attivi.clear()
+        _timer_numero = 0
+        _ultimo_scaduto = None
+
+
+def carica_promemoria(now: float | None = None, *, tz=None) -> str | None:
+    """Carica i promemoria salvati all'avvio; emette un unico avviso per quelli scaduti a UNO spento."""
+    global _timer_numero
+    now_ts = time.time() if now is None else float(now)
+    dt_now = _dt_locale(now_ts, tz=tz)
+    scaduti: list[dict] = []
+    with _timer_lock:
+        items = _promemoria_carica_locked()
+        _timer_attivi.clear()
+        _timer_numero = max((it["id"] for it in items), default=0)
+        for it in items:
+            if it["quando"] <= now_ts:
+                scaduti.append(it)
+                if it.get("ripeti") == "giornaliero" and it.get("ora"):
+                    it["last_fired_date"] = dt_now.strftime("%Y-%m-%d")
+                    it["quando"] = _prossima_occorrenza_giornaliera(
+                        it["ora"], dopo_ts=now_ts, tz=tz, last_fired_date=it["last_fired_date"]
+                    )
+                    _timer_attivi[it["id"]] = it
+            else:
+                _timer_attivi[it["id"]] = it
+        if scaduti:
+            _promemoria_salva_locked()
+    if not scaduti:
+        return None
+    parti = []
+    for it in sorted(scaduti, key=lambda x: x["quando"]):
+        ora = _dt_locale(it["quando"], tz=tz).strftime("%H:%M")
+        desc = it["testo"] or "timer scaduto"
+        parti.append(f"alle {ora} {desc}")
+    riepilogo = "Mentre ero spento: " + "; ".join(parti) + "."
+    _avvisa(riepilogo)
+    return riepilogo
+
+
+def controlla_promemoria_scaduti(now: float | None = None, *, tz=None) -> list[str]:
+    """Controlla e attiva i promemoria scaduti (chiamato dal maintenance loop)."""
+    global _ultimo_scaduto
+    now_ts = time.time() if now is None else float(now)
+    dt_now = _dt_locale(now_ts, tz=tz)
+    frasi: list[str] = []
+    testi_grezzi: list[str] = []
+    with _timer_lock:
+        scaduti = [it for it in _timer_attivi.values() if it["quando"] <= now_ts]
+        if not scaduti:
+            return []
+        for it in sorted(scaduti, key=lambda x: x["quando"]):
+            t = it["testo"]
+            frase = f"Ciacio, promemoria: {t}" if t else "Ciacio, il timer è scaduto."
+            frasi.append(frase)
+            testi_grezzi.append(t or "timer scaduto")
+            _ultimo_scaduto = (now_ts, t)
+            if it.get("ripeti") == "giornaliero" and it.get("ora"):
+                it["last_fired_date"] = dt_now.strftime("%Y-%m-%d")
+                it["quando"] = _prossima_occorrenza_giornaliera(
+                    it["ora"], dopo_ts=now_ts, tz=tz, last_fired_date=it["last_fired_date"]
+                )
+            else:
+                _timer_attivi.pop(it["id"], None)
+        _promemoria_salva_locked()
+    if len(frasi) == 1:
+        _avvisa(frasi[0])
+    else:
+        _avvisa("Ciacio, promemoria: " + "; ".join(testi_grezzi) + ".")
+    return frasi
 
 
 def _descrivi_timer(numero, t):
-    resta = max(0.0, (t["fine"] - time.time()) / 60)
-    quando = time.strftime("%H:%M", time.localtime(t["fine"]))
+    resta = max(0.0, (t["quando"] - time.time()) / 60)
+    quando = time.strftime("%H:%M", time.localtime(t["quando"]))
     durata = f"{resta:.0f} minuti" if resta >= 1 else f"{resta * 60:.0f} secondi"
-    return f"timer {numero}{' (' + t['testo'] + ')' if t['testo'] else ''}: scade alle {quando}, tra {durata}"
+    ric = ", ogni giorno" if t.get("ripeti") == "giornaliero" else ""
+    return f"timer {numero}{' (' + t['testo'] + ')' if t['testo'] else ''}: scade alle {quando}, tra {durata}{ric}"
 
 
 def _timer_annulla(valore):
@@ -350,15 +512,32 @@ def _timer_annulla(valore):
             return "Errore: nessun timer corrisponde. Attivi: " + "; ".join(
                 _descrivi_timer(n, t) for n, t in _timer_attivi.items())
         for n in scelti:
-            _timer_attivi.pop(n)["timer"].cancel()
+            _timer_attivi.pop(n)
+        _promemoria_salva_locked()
     return f"Annullat{'i' if len(scelti) > 1 else 'o'} {len(scelti)} timer."
 
 
-def promemoria(azione, valore="", testo=""):
-    """Tool LLM: 'timer' avvisa dopo N minuti (threading.Timer), 'processo' avvisa quando
-    un eseguibile termina (thread che polla _processo_attivo via _attendi_fine);
-    'elenco' e 'annulla' gestiscono i timer attivi."""
+def _crea_promemoria(quando: float, testo: str, *, ripeti: str | None = None, ora: str | None = None) -> str:
     global _timer_numero
+    with _timer_lock:
+        _timer_numero += 1
+        numero = _timer_numero
+        _timer_attivi[numero] = {
+            "id": numero,
+            "quando": float(quando),
+            "testo": testo,
+            "ripeti": ripeti,
+            "ora": ora,
+            "last_fired_date": None,
+        }
+        _promemoria_salva_locked()
+        descr = _descrivi_timer(numero, _timer_attivi[numero])
+    return f"Impostato {descr}."
+
+
+def promemoria(azione, valore="", testo=""):
+    """Tool LLM: promemoria persistenti ('timer', 'alle', 'ogni_giorno', 'rimanda',
+    'elenco', 'annulla') e controllo fine processo ('processo')."""
     valore, testo = str(valore or "").strip(), (testo or "").strip()
     if azione == "elenco":
         with _timer_lock:
@@ -370,19 +549,62 @@ def promemoria(azione, valore="", testo=""):
         try:
             minuti = float(valore.replace(",", "."))
         except ValueError:
-            return "Errore: per 'timer' serve il numero di minuti in 'valore' (es. 20)."
+            return "Errore: per 'timer' serve il numero di minuti in 'valore' (es. 20 o 0.25)."
         if not 0 < minuti <= 1440:
             return "Errore: i minuti devono essere tra 0 e 1440."
-        frase = f"Ciacio, promemoria: {testo}" if testo else "Ciacio, il timer è scaduto."
+        return _crea_promemoria(time.time() + minuti * 60, testo)
+    if azione == "alle":
+        now_ts = time.time()
+        quando_ts = None
+        for fmt in ("%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M"):
+            try:
+                dt = datetime.strptime(valore, fmt)
+                quando_ts = _ts_locale(dt.date(), dt.hour, dt.minute)
+                if quando_ts <= now_ts:
+                    return "Errore: quell'orario è già passato."
+                break
+            except ValueError:
+                pass
+        if quando_ts is None:
+            parsed = _parse_hhmm(valore)
+            if parsed is None:
+                return "Errore: per 'alle' usa 'HH:MM' o 'AAAA-MM-GG HH:MM' (es. '08:30' o '2026-12-06 08:30')."
+            hh, mm = parsed
+            oggi = _dt_locale(now_ts).date()
+            quando_ts = _ts_locale(oggi, hh, mm)
+            if quando_ts <= now_ts:
+                quando_ts = _ts_locale(oggi + timedelta(days=1), hh, mm)
+        return _crea_promemoria(quando_ts, testo)
+    if azione == "ogni_giorno":
+        parsed = _parse_hhmm(valore)
+        if parsed is None:
+            return "Errore: per 'ogni_giorno' usa l'ora 'HH:MM' (es. '08:30')."
+        hh, mm = parsed
+        ora_str = f"{hh:02d}:{mm:02d}"
+        quando_ts = _prossima_occorrenza_giornaliera(ora_str, dopo_ts=time.time())
+        return _crea_promemoria(quando_ts, testo, ripeti="giornaliero", ora=ora_str)
+    if azione == "rimanda":
+        if not valore:
+            minuti = 10.0
+        else:
+            try:
+                minuti = float(valore.replace(",", "."))
+            except ValueError:
+                return "Errore: per 'rimanda' indica i minuti (es. 10)."
+        if not 0 < minuti <= 1440:
+            return "Errore: i minuti devono essere tra 0 e 1440."
+        now_ts = time.time()
         with _timer_lock:
-            _timer_numero += 1
-            numero = _timer_numero
-            t = threading.Timer(minuti * 60, _scade, [numero, frase])
-            t.daemon = True
-            _timer_attivi[numero] = {"timer": t, "fine": time.time() + minuti * 60, "testo": testo}
-            descr = _descrivi_timer(numero, _timer_attivi[numero])
-        t.start()
-        return f"Impostato {descr}."
+            if _ultimo_scaduto is not None and (now_ts - _ultimo_scaduto[0]) <= 120:
+                t_rim = testo or _ultimo_scaduto[1]
+            elif len(_timer_attivi) == 1:
+                only = next(iter(_timer_attivi.values()))
+                only["quando"] += minuti * 60
+                _promemoria_salva_locked()
+                return f"Rimandato {_descrivi_timer(only['id'], only)}."
+            else:
+                return "Errore: nessun promemoria recente da rimandare."
+        return _crea_promemoria(now_ts + minuti * 60, t_rim)
     if azione == "processo":
         if not re.fullmatch(r"[\w.\- ]{1,64}", valore):
             return "Errore: per 'processo' serve il nome dell'eseguibile in 'valore' (es. fluent.exe)."
@@ -395,7 +617,7 @@ def promemoria(azione, valore="", testo=""):
         frase = f"Il processo {nome} è terminato." + (f" {testo}" if testo else "")
         threading.Thread(target=_attendi_fine, args=(nome, frase), daemon=True).start()
         return f"Ti avviso quando {nome} termina."
-    return "Errore: azione deve essere 'timer', 'processo', 'elenco' o 'annulla'."
+    return "Errore: azione deve essere 'timer', 'alle', 'ogni_giorno', 'rimanda', 'processo', 'elenco' o 'annulla'."
 
 
 # --- Controllo PC: tasti multimediali, appunti, schermo -------------------
@@ -771,14 +993,16 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "promemoria",
-            "description": "Avviso vocale dopo N minuti ('timer') o quando un processo termina ('processo'). "
-                           "'elenco' dice i timer attivi e quanto manca; 'annulla' ne toglie uno.",
+            "description": "Promemoria persistenti: 'timer' avvisa dopo N minuti (accetta decimali, es. 0.25 = 15 secondi); "
+                           "'alle' avvisa a un orario ('HH:MM' o 'AAAA-MM-GG HH:MM'); 'ogni_giorno' ripete ogni giorno a 'HH:MM'; "
+                           "'rimanda' sposta l'ultimo promemoria di N minuti (default 10); 'processo' avvisa quando un processo termina; "
+                           "'elenco' e 'annulla' gestiscono quelli attivi.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "azione": {"type": "string", "enum": ["timer", "processo", "elenco", "annulla"]},
-                    "valore": {"type": "string", "description": "Minuti; nome eseguibile (es. fluent.exe); per "
-                                                                "'annulla' il numero del timer, parte del testo o 'tutti'."},
+                    "azione": {"type": "string", "enum": ["timer", "alle", "ogni_giorno", "rimanda", "processo", "elenco", "annulla"]},
+                    "valore": {"type": "string", "description": "Minuti (anche 0.25); orario 'HH:MM' o 'AAAA-MM-GG HH:MM'; "
+                                                                "nome eseguibile; per 'annulla' numero, parte del testo o 'tutti'."},
                     "testo": {"type": "string", "description": "Cosa ricordare."},
                 },
                 "required": ["azione"],

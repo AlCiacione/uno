@@ -89,21 +89,16 @@ def test_promemoria_processo_and_invalid_action():
     assert promemoria("sveglia", "5").startswith("Errore")
 
 
-async def test_promemoria_timer_emits_proactive_urgent_on_event_bus(monkeypatch):
+async def test_promemoria_timer_emits_proactive_urgent_on_event_bus():
+    import time
+
     bus = EventBus(asyncio.get_running_loop())
     state.event_bus = bus
 
-    class _ImmediateTimer:
-        def __init__(self, _secs, fn, args):
-            self.fn, self.args = fn, args
-            self.daemon = False
-
-        def start(self):
-            self.fn(*self.args)
-
-    monkeypatch.setattr(tools.threading, "Timer", _ImmediateTimer)
     res = promemoria("timer", "1", "Pausa")
     assert res.startswith("Impostato timer")
+
+    tools.controlla_promemoria_scaduti(now=time.time() + 120)
 
     ev = await asyncio.wait_for(bus.get(), timeout=1.0)
     assert ev.kind == "proactive_notice"

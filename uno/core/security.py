@@ -3,20 +3,25 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import functools
 import hashlib
+import ipaddress
 import json
 import math
 import os
 from pathlib import Path
 import re
+import socket
 import threading
 import time
+import urllib.parse
 import uuid
 
 from .. import config
 from . import state
 from .events import Priority
 
-BLACKLISTED_EXTENSIONS = {".pem", ".key", ".pfx", ".p12"}
+BLACKLISTED_EXTENSIONS = {".pem", ".key", ".pfx", ".p12", ".kdbx", ".kdb", ".ppk", ".jks", ".keystore"}
+# Nomi di file con credenziali in chiaro (git, curl, ftp, PostgreSQL, PyPI, npm).
+BLACKLISTED_NAMES = frozenset({".git-credentials", ".netrc", "_netrc", ".pgpass", ".pypirc", ".npmrc"})
 
 _SECRET_PATTERNS = (
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_KEY]"),
@@ -24,7 +29,33 @@ _SECRET_PATTERNS = (
     (re.compile(r"\btvly-[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\bAIza[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}"), "Bearer [REDACTED]"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), "[REDACTED_KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), "[REDACTED_JWT]"),
+    (re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----.*?(?:-----END[A-Z ]*PRIVATE KEY-----|\Z)", re.S),
+     "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?i)\b(password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key)(\s*[=:]\s*)[\"']?[^\s\"',;]{4,}"),
+     r"\1\2[REDACTED]"),
+    (re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b"), "[REDACTED_IBAN]"),
 )
+_CARTA = re.compile(r"\b\d(?:[ \-]?\d){12,18}\b")
+
+
+def _luhn(cifre: str) -> bool:
+    tot = 0
+    for i, c in enumerate(reversed(cifre)):
+        d = int(c) * (2 if i % 2 else 1)
+        tot += d - 9 if d > 9 else d
+    return tot % 10 == 0
+
+
+def _oscura_carte(text: str) -> str:
+    """Numeri di carta (13-19 cifre, controllo di Luhn): i numeri qualsiasi restano."""
+    def _sost(m):
+        cifre = re.sub(r"\D", "", m.group(0))
+        return "[REDACTED_CARD]" if 13 <= len(cifre) <= 19 and _luhn(cifre) else m.group(0)
+    return _CARTA.sub(_sost, text)
 
 _SENSITIVE_PATH_PATTERNS = (
     re.compile(
@@ -40,8 +71,17 @@ _SENSITIVE_PATH_PATTERNS = (
 )
 
 
+_UNC_LOCALE = re.compile(r"(?i)^(?:\\\\\?\\UNC\\|\\\\)(?:localhost|127\.0\.0\.1)\\([a-z])\$\\")
+_PREFISSO_DISPOSITIVO = re.compile(r"(?i)^\\\\[?.]\\(?=[a-z]:)")
+
+
 def _expand(path) -> str:
-    return os.path.expanduser(os.fspath(path))
+    r"""Espande ~ e riporta \\?\C:\, \\.\C:\ e \\localhost\c$\ alla forma normale C:\."""
+    p = os.path.expanduser(os.fspath(path))
+    if isinstance(p, bytes):
+        p = os.fsdecode(p)
+    p = _UNC_LOCALE.sub(lambda m: m.group(1) + ":\\", p)
+    return _PREFISSO_DISPOSITIVO.sub("", p)
 
 
 def _normalize_path(path) -> str:
@@ -72,18 +112,26 @@ def blacklisted_dirs() -> tuple[str, ...]:
             os.path.join("Microsoft", "Credentials"),
             os.path.join("Microsoft", "Vault"),
             os.path.join("Microsoft", "Windows", "Notifications"),
+            "Mozilla",
+            os.path.join("Vivaldi", "User Data"),
+            os.path.join("Chromium", "User Data"),
+            "Opera Software",
+            "1Password",
+            "Packages",
         ):
             dirs.append(os.path.join(localappdata, rel))
+    if getattr(config, "BROWSER_CDP_PROFILE_DIR", None):
+        dirs.append(config.BROWSER_CDP_PROFILE_DIR)
     return tuple(_normalize_path(d) for d in dirs)
 
 
 def _has_sensitive_component(norm_path: str) -> bool:
     """True se il path tocca .env/.env.*, chiavi private o id_rsa/id_ed25519."""
-    parts = [part.lower() for part in Path(norm_path).parts if part]
+    parts = [part.lower().rstrip(". ") for part in Path(norm_path).parts if part]
     for part in parts:
-        if part == ".env" or part.startswith(".env."):
+        if part == ".env" or part.startswith(".env.") or part in BLACKLISTED_NAMES:
             return True
-    name = os.path.basename(norm_path).lower()
+    name = os.path.basename(norm_path).lower().rstrip(". ")
     if not name:
         return False
     if name.startswith(("id_rsa", "id_ed25519")):
@@ -125,6 +173,7 @@ def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
             out = out.replace(secret, "[REDACTED]")
     for pattern, repl in _SECRET_PATTERNS:
         out = pattern.sub(repl, out)
+    out = _oscura_carte(out)
     for pattern in _SENSITIVE_PATH_PATTERNS:
         out = pattern.sub("[REDACTED_PATH]", out)
     return out
@@ -152,35 +201,167 @@ def _has_high_entropy_token(text: str) -> bool:
     return False
 
 
+def _iterative_unquote(text: str, max_rounds: int = 5) -> str:
+    cur = text
+    for _ in range(max_rounds):
+        nxt = urllib.parse.unquote_plus(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+_FINESTRA = 14  # lettere/cifre consecutive in comune con un file letto: oltre, e' una copia
+_TOKEN_RARO = re.compile(r"[\w@.\-+/=]{6,}")
+_BLOB_HEX = re.compile(r"(?:[0-9a-fA-F]{2}[\s:\-]?){10,}")
+_BLOB_B64 = re.compile(r"[A-Za-z0-9+/_\-]{16,}={0,2}")
+
+
+def _alnum(s: str) -> str:
+    return "".join(c for c in s.lower() if c.isalnum())
+
+
+def _token_rari(testo: str) -> set[str]:
+    """Parole che sembrano segreti: con cifre, maiuscole interne o simboli (hunter2, Xk9-qq...)."""
+    out = set()
+    for t in _TOKEN_RARO.findall(testo):
+        if any(c.isdigit() for c in t) or any(c.isupper() for c in t[1:]) or any(c in "@-+/=_" for c in t):
+            out.add(t.lower())
+    return out
+
+
+def _decodifiche(text: str) -> list[str]:
+    """Il testo e le sue versioni al contrario, da esadecimale e da Base64 (anche a pezzi)."""
+    import base64
+    import binascii
+    varianti = [text, text[::-1]]
+    for m in _BLOB_HEX.finditer(text):
+        try:
+            varianti.append(bytes.fromhex(re.sub(r"[\s:\-]", "", m.group(0))).decode("utf-8", "ignore"))
+        except ValueError:
+            pass
+    for m in _BLOB_B64.finditer(text):
+        blob = m.group(0)
+        try:
+            varianti.append(base64.b64decode(blob + "=" * (-len(blob) % 4), altchars=b"-_").decode("utf-8", "ignore"))
+        except (binascii.Error, ValueError):
+            pass
+    return varianti
+
+
+def _check_text_safety(text: str, local_snippets: Iterable[str], extra_secrets: Iterable[str]) -> tuple[bool, str]:
+    snippets = [str(s or "") for s in local_snippets if s]
+    rari = set().union(*(_token_rari(s) for s in snippets)) if snippets else set()
+    finestre = [_alnum(s) for s in snippets]
+    for variante in _decodifiche(text):
+        if redact_text(variante, extra_secrets=extra_secrets) != variante:
+            return False, "rilevato segreto o percorso sensibile nel testo"
+        if _has_high_entropy_token(variante):
+            return False, "rilevato token ad alta entropia nel testo"
+        basso = variante.lower()
+        if any(t in basso for t in rari):
+            return False, "possibile esfiltrazione: il testo contiene una parola rara di un file letto nella sessione"
+        compatto = _alnum(variante)
+        for i in range(len(compatto) - _FINESTRA + 1):
+            pezzo = compatto[i:i + _FINESTRA]
+            if any(pezzo in f for f in finestre):
+                return False, "possibile esfiltrazione di contenuto da file locale letto nella sessione"
+    # Testo leggibile nascosto in esadecimale o Base64: un hash o un id casuale non decodifica in parole.
+    for decodificato in _decodifiche(text)[2:]:
+        leggibili = sum(c.isascii() and (c.isalnum() or c in " .,:;'-") for c in decodificato)
+        lettere = {c.lower() for c in decodificato if c.isascii() and c.isalpha()}
+        if len(decodificato) >= 8 and leggibili / len(decodificato) >= 0.85 and len(lettere) >= 6:
+            return False, "dati codificati non consentiti in contesto esterno"
+    return True, ""
+
+
 def check_outbound_allowed(
     text: str,
     local_snippets: Iterable[str] = (),
     extra_secrets: Iterable[str] = (),
     tainted: bool = False,
     outbound_count: int = 0,
+    max_chars: int | None = None,
+    check_cap: bool = True,
+    precedenti: Iterable[str] = (),
 ) -> tuple[bool, str]:
-    """Controllo deterministico anti-esfiltrazione per chiamate outbound in contesto tainted."""
+    """Controllo deterministico anti-esfiltrazione per chiamate outbound in contesto tainted.
+
+    'precedenti': testi gia' usciti nella sessione contaminata, per i segreti spezzati in piu' chiamate."""
     if not tainted:
         return True, ""
     text = str(text or "")
-    if outbound_count >= config.TAINT_MAX_OUTBOUND:
+    limit = int(max_chars if max_chars is not None else config.TAINT_MAX_QUERY_CHARS)
+    if check_cap and outbound_count >= config.TAINT_MAX_OUTBOUND:
         return False, f"limite chiamate di rete ({config.TAINT_MAX_OUTBOUND}) in contesto esterno raggiunto"
-    if len(text) > config.TAINT_MAX_QUERY_CHARS:
-        return False, f"query troppo lunga (>{config.TAINT_MAX_QUERY_CHARS} char) in contesto esterno"
-    if redact_text(text, extra_secrets=extra_secrets) != text:
-        return False, "rilevato segreto o percorso sensibile nel testo"
-    if _has_high_entropy_token(text):
-        return False, "rilevato token ad alta entropia nel testo"
-    text_norm = " ".join(text.split()).lower()
-    if len(text_norm) >= 24:
-        for snippet in local_snippets:
-            snip_norm = " ".join(str(snippet or "").split()).lower()
-            if len(snip_norm) < 24:
-                continue
-            for i in range(len(text_norm) - 23):
-                sub = text_norm[i:i + 24]
-                if sum(c.isalnum() for c in sub) >= 12 and sub in snip_norm:
-                    return False, "possibile esfiltrazione di contenuto da file locale letto nella sessione"
+    decoded = _iterative_unquote(text)
+    if len(text) > limit or len(decoded) > limit:
+        return False, f"query troppo lunga (>{limit} char) in contesto esterno"
+    local_snippets = list(local_snippets)
+    prima = "".join(list(precedenti)[-4:])
+    for variant in {text, decoded, prima + text, prima + decoded}:
+        ok, reason = _check_text_safety(variant, local_snippets, extra_secrets)
+        if not ok:
+            return False, reason
+    return True, ""
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+    except ValueError:
+        return False
+    return not (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def is_url_syntax_safe(url: str) -> tuple[bool, str]:
+    """Valida sintassi URL (solo http/https, no localhost/LAN/credenziali) senza DNS."""
+    raw = str(url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return False, "URL non valido"
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, f"schema '{parsed.scheme}' non consentito (solo http/https)"
+    if parsed.username or parsed.password:
+        return False, "credenziali nell'URL non consentite"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "host mancante nell'URL"
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".localhost", ".local", ".internal")):
+        return False, f"host locale non consentito: {host}"
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return True, ""
+    if not _is_public_ip(host):
+        return False, f"indirizzo IP privato/locale non consentito: {host}"
+    return True, ""
+
+
+def is_url_dns_safe(url: str) -> tuple[bool, str]:
+    """Verifica sintassi + risoluzione DNS bloccando loopback, LAN e link-local."""
+    ok, reason = is_url_syntax_safe(url)
+    if not ok:
+        return False, reason
+    host = (urllib.parse.urlsplit(str(url).strip()).hostname or "").strip()
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return False, f"impossibile risolvere host: {host}"
+    if not infos:
+        return False, f"nessun indirizzo risolto per: {host}"
+    for info in infos:
+        ip_str = info[4][0]
+        if not _is_public_ip(ip_str):
+            return False, f"l'host {host} risolve verso indirizzo locale/privato ({ip_str})"
     return True, ""
 
 
@@ -216,8 +397,72 @@ class ShellDecision:
     allow_always_binary: str | None = None
 
 
+# Interpreti e lanciatori: eseguono codice arbitrario, mai in [Consenti sempre].
+_NO_CONSENTI_SEMPRE = frozenset({
+    "python", "python3", "py", "pythonw", "node", "deno", "bun", "java", "javaw", "ruby", "perl", "php",
+    "uv", "uvx", "pip", "pip3", "npm", "npx", "pnpm", "yarn", "msiexec", "rundll32", "regsvr32", "wmic",
+    "explorer", "start", "git", "ffmpeg", "winget", "choco", "scoop", "dotnet", "cargo", "go", "make",
+    "cmake", "msbuild", "code", "ssh", "scp", "sftp", "ftp", "takeown", "icacls",
+})
+_GIT_BRANCH_LISTA = frozenset({"-a", "--all", "-r", "--remotes", "-v", "-vv", "--list", "--show-current"})
+_ARGV0_CON_PERCORSO = re.compile(r"[\\/:]")
+
+
 def _norm_binary(exe: str) -> str:
     return os.path.splitext(os.path.basename(exe.strip()))[0].lower()
+
+
+def _dentro(path: str, radice: str) -> bool:
+    p, r = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(radice))
+    return p == r or p.startswith(r + os.sep)
+
+
+def resolve_executable(name: str) -> str | None:
+    """Percorso assoluto di un comando dato per nome, cercato SOLO nelle cartelle del PATH.
+
+    Windows e shutil.which guardano anche la cartella corrente: un git.exe messo
+    li' da uno script verrebbe eseguito al posto di quello vero."""
+    import shutil
+    if not name or _ARGV0_CON_PERCORSO.search(name):
+        return None
+    cartelle = {os.path.normcase(os.path.realpath(d)) for d in os.environ.get("PATH", "").split(os.pathsep) if d}
+    exe = shutil.which(name, path=os.environ.get("PATH", ""))
+    if not exe or os.path.normcase(os.path.dirname(os.path.realpath(exe))) not in cartelle:
+        return None
+    if _dentro(exe, config.SANDBOX_DIR):
+        return None
+    return os.path.realpath(exe)
+
+
+def _git_repo_fidato(cwd: str | None) -> bool:
+    """git gira libero solo in un repository fuori dalla sandbox: li' uno script libero
+    potrebbe preparare .git/config o hook che git eseguirebbe senza conferma."""
+    if not cwd or not os.path.isdir(cwd) or _dentro(cwd, config.SANDBOX_DIR):
+        return False
+    cur = os.path.realpath(cwd)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return not _dentro(cur, config.SANDBOX_DIR)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _git_argomenti_sicuri(sub: str, rest: list[str]) -> bool:
+    """Argomenti di git in sola lettura: niente percorsi fuori dal repository ne' revisioni con ':'."""
+    if sub == "branch" and any(a not in _GIT_BRANCH_LISTA for a in rest):
+        return False
+    for a in rest:
+        if a in _GIT_WRITE_FLAGS or a in ("--no-index", "--ext-diff", "--textconv") or a.startswith(
+            ("--output=", "--git-dir=", "--work-tree=", "--exec-path", "--upload-pack", "--receive-pack")
+        ):
+            return False
+        if a.startswith("-"):
+            continue
+        if ":" in a or ".." in a.replace("...", "") or os.path.isabs(a) or a.startswith(("~", "\\", "/")):
+            return False
+    return True
 
 
 def load_shell_allow() -> set[str]:
@@ -234,7 +479,8 @@ def load_shell_allow() -> set[str]:
             return {
                 str(x).strip().lower()
                 for x in data
-                if isinstance(x, str) and x.strip() and str(x).strip().lower() not in _TIER2_BINARIES
+                if isinstance(x, str) and x.strip()
+                and str(x).strip().lower() not in _TIER2_BINARIES | _NO_CONSENTI_SEMPRE
             }
         except Exception:
             return set()
@@ -243,7 +489,7 @@ def load_shell_allow() -> set[str]:
 def add_shell_allow(binary: str) -> bool:
     """Salva atomicamente un binario in shell_allow.json (mai Tier-2)."""
     b = _norm_binary(binary)
-    if not b or b in _TIER2_BINARIES:
+    if not b or b in _TIER2_BINARIES or b in _NO_CONSENTI_SEMPRE:
         return False
     path = config.SHELL_ALLOW_FILE
     with _allow_lock:
@@ -278,8 +524,11 @@ def _arg_touches_blacklist(arg: str) -> bool:
     return False
 
 
-def classify_shell_command(argv: list[str], tainted: bool = False) -> ShellDecision:
-    """Classifica un comando argv (shell=False) nei 3 Tier di sicurezza."""
+def classify_shell_command(argv: list[str], tainted: bool = False, cwd: str | None = None) -> ShellDecision:
+    """Classifica un comando argv (shell=False) nei 3 Tier di sicurezza.
+
+    I livelli liberi valgono solo per comandi dati per nome (risolti nel PATH da
+    shell.py): un percorso esplicito come C:\\x\\git.exe chiede sempre conferma."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         return ShellDecision(tier=2, allowed=False, needs_wyhiwr=False, reason="argv non valido")
     if not argv[0].strip():
@@ -299,24 +548,27 @@ def classify_shell_command(argv: list[str], tainted: bool = False) -> ShellDecis
     for a in low_args:
         if a in _TIER2_FLAGS or a.startswith(("-command=", "-encodedcommand=", "-enc=", "/c:", "/k:")):
             return ShellDecision(tier=2, allowed=False, needs_wyhiwr=False, reason=f"flag shell arbitrario vietato: {a}")
+        if a.startswith("\\\\"):
+            return ShellDecision(tier=2, allowed=False, needs_wyhiwr=False, reason=f"percorso di rete non consentito: {a}")
 
-    # Tier 0: read-only strettamente validato (libero anche con tainted=True)
-    if bin_name == "git" and low_args:
+    if _ARGV0_CON_PERCORSO.search(argv[0]):
+        return ShellDecision(tier=1, allowed=True, needs_wyhiwr=True,
+                             reason="eseguibile indicato con un percorso", allow_always_binary=None)
+
+    # Tier 0: read-only strettamente validato
+    git_ok = bin_name == "git" and _git_repo_fidato(cwd)
+    if git_ok and low_args:
         sub = low_args[0]
-        rest = low_args[1:]
-        if sub in _GIT_READONLY_SUBS and not any(
-            r in _GIT_WRITE_FLAGS or r.startswith(("--output=", "--git-dir=", "--work-tree="))
-            or r == "-D" or r == "-M"
-            for r in rest
-        ) and not any(a in ("-D", "-M") for a in argv[2:]):
+        if sub in _GIT_READONLY_SUBS and _git_argomenti_sicuri(sub, low_args[1:]):
             return ShellDecision(tier=0, allowed=True, needs_wyhiwr=False, reason="git read-only (Tier 0)")
-    elif bin_name == "winget" and low_args:
+    elif bin_name == "winget" and low_args and not tainted:
         sub = low_args[0]
         if sub in _WINGET_READONLY_SUBS and not any(r in ("-o", "--output") or r.startswith("--output=") for r in low_args[1:]):
             return ShellDecision(tier=0, allowed=True, needs_wyhiwr=False, reason="winget read-only (Tier 0)")
     elif bin_name == "ipconfig" and not any(r in _IPCONFIG_MUTATE_FLAGS for r in low_args):
         return ShellDecision(tier=0, allowed=True, needs_wyhiwr=False, reason="ipconfig read-only (Tier 0)")
-    elif bin_name in ("ping", "where"):
+    elif bin_name == "where" or (bin_name == "ping" and not tainted):
+        # ping verso un nome inventato fa uscire dati via DNS: a sessione contaminata chiede conferma
         return ShellDecision(tier=0, allowed=True, needs_wyhiwr=False, reason=f"{bin_name} read-only (Tier 0)")
     elif bin_name == "uv" and (low_args == ["pip", "list"] or low_args in (["--version"], ["-v"])):
         return ShellDecision(tier=0, allowed=True, needs_wyhiwr=False, reason="uv read-only (Tier 0)")
@@ -334,6 +586,8 @@ def classify_shell_command(argv: list[str], tainted: bool = False) -> ShellDecis
     # Tier 1 operativi in allowlist base o shell_allow.json (tainted fa da interruttore)
     base_spec = config.SHELL_BASE_ALLOW.get(bin_name, "__MISSING__")
     in_base = base_spec is None or (isinstance(base_spec, (set, frozenset, list, tuple)) and bool(low_args) and low_args[0] in base_spec)
+    if bin_name == "git" and not git_ok:
+        in_base = False
     in_user_allow = bin_name in load_shell_allow()
     if in_base or in_user_allow:
         if tainted:
@@ -346,13 +600,40 @@ def classify_shell_command(argv: list[str], tainted: bool = False) -> ShellDecis
         allowed=True,
         needs_wyhiwr=True,
         reason="comando non in allowlist",
-        allow_always_binary=None if tainted else bin_name,
+        allow_always_binary=None if (tainted or bin_name in _NO_CONSENTI_SEMPRE) else bin_name,
     )
 
 
 # --- Registro Conferme WYHIWR (What You Hear Is What Runs) -----------------
-_SI_WORDS = frozenset({"si", "sì", "confermo", "conferma", "ok", "okay", "vai", "procedi", "certo", "fallo", "esatto", "sicuro"})
-_NO_WORDS = frozenset({"no", "non", "annulla", "aspetta", "fermo", "stop", "lascia", "lasciamo"})
+_SI_WORDS = frozenset({
+    "si", "sì", "sí", "confermo", "conferma", "ok", "okay", "okei", "vai", "procedi", "certo", "certamente",
+    "fallo", "esatto", "sicuro", "perfetto", "bene", "accordo", "giusto", "assolutamente", "esegui", "yes",
+    "procediamo", "andiamo", "facciamolo", "confermato", "vada",
+})
+# Parole che possono accompagnare un si' senza cambiarne il senso ("si', vai pure Socio").
+_SI_RIEMPITIVI = frozenset({
+    "va", "d", "pure", "grazie", "socio", "ciacio", "jack", "uno", "dai", "allora", "beh", "ecco", "eh",
+    "fai", "proprio", "così", "cosi", "adesso", "subito", "ora", "lo", "la", "il", "quello", "quella", "apri",
+    "scrivi", "installa", "continua", "clicca", "manda", "ci", "mi", "sta", "pensavo", "direi", "e",
+})
+_NO_WORDS = frozenset({
+    "no", "non", "annulla", "aspetta", "fermo", "ferma", "stop", "lascia", "lasciamo", "lascialo",
+    "niente", "nulla", "mai", "basta", "neanche", "nemmeno", "evita",
+})
+_SI_MAX_PAROLE = 6
+
+
+def interpreta_risposta(testo: str) -> str:
+    """'si' solo per una risposta breve fatta di assenso; 'no' se c'e' un rifiuto; altrimenti 'dubbio'.
+
+    "certo che fa freddo" o "ok ma che ore sono?" non sono conferme: contengono altro."""
+    parole = re.findall(r"\w+", str(testo or "").lower())
+    if set(parole) & _NO_WORDS:
+        return "no"
+    if (parole and len(parole) <= _SI_MAX_PAROLE and set(parole) & _SI_WORDS
+            and set(parole) <= _SI_WORDS | _SI_RIEMPITIVI):
+        return "si"
+    return "dubbio"
 
 
 def compute_action_hash(tool_name: str, args: dict) -> str:
@@ -374,6 +655,8 @@ class PendingAction:
     allow_always_binary: str | None
     execute_fn: Callable[[], str]
     turno_creazione: int
+    voice_summary: str = ""
+    ui_only: bool = False
 
 
 _pending_lock = threading.Lock()
@@ -411,6 +694,8 @@ def register_pending_action(
     taint_sources: Iterable[str] = (),
     allow_always_binary: str | None = None,
     ttl: float | None = None,
+    voice_summary: str | None = None,
+    ui_only: bool = False,
 ) -> PendingAction:
     """Registra una PendingAction legata ad hash SHA-256 e notifica l'EventBus."""
     global _pending_action
@@ -418,6 +703,7 @@ def register_pending_action(
     clean_args = dict(args or {})
     sources = tuple(str(s) for s in taint_sources if s)
     allow_bin = allow_always_binary if (allow_always_binary and not tainted_warning) else None
+    v_summary = str(voice_summary or literal_summary)
     action = PendingAction(
         action_id=uuid.uuid4().hex[:12],
         tool_name=tool_name,
@@ -430,6 +716,8 @@ def register_pending_action(
         allow_always_binary=allow_bin,
         execute_fn=execute_fn,
         turno_creazione=state.turno_utente,
+        voice_summary=v_summary,
+        ui_only=bool(ui_only),
     )
     with _pending_lock:
         _pending_action = action
@@ -441,6 +729,8 @@ def register_pending_action(
                 "action_id": action.action_id,
                 "tool_name": action.tool_name,
                 "literal_summary": action.literal_summary,
+                "voice_summary": action.voice_summary,
+                "ui_only": action.ui_only,
                 "sha256_hash": action.sha256_hash,
                 "ttl": ttl_s,
                 "tainted_warning": action.tainted_warning,
@@ -476,12 +766,19 @@ def confirm_pending_action(
             state.push_wyhiwr_ui(None)
             return False, "Hash azione modificato o non valido: operazione annullata."
         if source == "voice":
+            if action.ui_only:
+                return False, "Questa operazione richiede click su Conferma nel popup (non confermabile a voce)."
             if state.turno_utente <= action.turno_creazione:
                 return False, "Giacomo non ha ancora risposto: chiediglielo e aspetta la sua risposta."
-            words = set(re.findall(r"\w+", str(user_text or "").lower()))
+            risposta = interpreta_risposta(user_text)
+            if risposta == "dubbio":
+                # Resta in attesa: un "si'" detto bene al turno dopo la esegue ancora.
+                action.turno_creazione = state.turno_utente
+                return False, ("IN ATTESA DI CONFERMA: la risposta di Giacomo non e' un si' o un no chiaro. "
+                               f"Chiedigli solo 'si' o no?' per: {action.voice_summary}.")
             _pending_action = None
             state.push_wyhiwr_ui(None)
-            if words & _NO_WORDS or not (words & _SI_WORDS):
+            if risposta == "no":
                 return False, f"Giacomo non ha confermato: annullato ({action.literal_summary})."
         else:
             _pending_action = None

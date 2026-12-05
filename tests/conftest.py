@@ -11,7 +11,8 @@ from uno import config, providers  # noqa: E402
 from uno.agent.worker import worker  # noqa: E402
 from uno.audio import tts, vad  # noqa: E402
 from uno.core import security, state  # noqa: E402
-from uno.llm import apprendimento  # noqa: E402
+from uno.llm import apprendimento, live  # noqa: E402
+from uno.tools import browser_cdp, ui_control  # noqa: E402
 
 
 def _drain_queue(q: queue.Queue) -> None:
@@ -33,6 +34,11 @@ def _reset_module_states() -> None:
     security.clear_pending_actions()
     state.reset_taint()
     worker.reset_for_tests()
+    ui_control.reset_for_tests()
+    browser_cdp.reset_for_tests()
+    with live._contesto_lock:
+        live._contesto_pendente.clear()
+    live.history.clear()
     tts._sapi_latched = False
     tts._ring_buffer.clear()
     tts._earcon_buffer.clear()
@@ -54,7 +60,6 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SHELL_ALLOW_FILE", str(tmp_path / "shell_allow.json"))
     if "network" not in request.keywords:
         monkeypatch.setattr(providers, "deepseek", None)
-        monkeypatch.setattr(providers, "groq", None)
     saved = {
         "pc_state": state.pc_state,
         "phase": state.phase,

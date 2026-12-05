@@ -10,11 +10,9 @@ import time
 class Priority(IntEnum):
     CRITICAL_STOP = 0
     USER_VOICE = 10
-    USER_REMOTE = 15
     WORKER_RESULT = 20
     PROACTIVE_URGENT = 30
     PROACTIVE_INFO = 40
-    GATEKEEPER_TICK = 50
     SYSTEM = 60
 
 

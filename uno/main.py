@@ -9,6 +9,7 @@ from .core.events import Priority
 from .core.orchestrator import Orchestrator
 from .llm import apprendimento, live
 from .logging_setup import logger
+from .tools import browser_cdp, ui_control
 from .ui.status_ui import StatusUI
 
 
@@ -50,6 +51,8 @@ def main():
 
     orch.add_shutdown_hook(listener.stop)
     orch.add_shutdown_hook(worker.shutdown)
+    orch.add_shutdown_hook(ui_control.shutdown)
+    orch.add_shutdown_hook(browser_cdp.close_browser)
     orch.add_shutdown_hook(apprendimento.flush_sincrono)
     orch.add_shutdown_hook(live.chiudi)
     orch.add_shutdown_hook(vad.stop_audio_stream)

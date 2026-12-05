@@ -25,12 +25,19 @@ def shell(argv, cwd="", background=False):
     if not os.path.isdir(resolved_cwd):
         return f"Errore: cartella di lavoro inesistente ({resolved_cwd})."
 
-    decision = security.classify_shell_command(argv, tainted=state.turno_tainted)
+    decision = security.classify_shell_command(argv, tainted=state.turno_tainted, cwd=resolved_cwd)
     if decision.tier == 2 or not decision.allowed:
         return f"Bloccato (Tier 2): {decision.reason}"
+    mostrato = " ".join(argv)
+    if not security._ARGV0_CON_PERCORSO.search(argv[0]):
+        # Per nome: si esegue il percorso assoluto trovato nel PATH, mai un omonimo nella cartella corrente.
+        exe = security.resolve_executable(argv[0])
+        if exe is None:
+            return f"Errore: comando '{argv[0]}' non trovato nel PATH."
+        argv = [exe, *argv[1:]]
 
     env = _clean_env()
-    label = " ".join(argv[:3])
+    label = " ".join(mostrato.split()[:3])
 
     def _run():
         return worker.run_command(
@@ -42,8 +49,7 @@ def shell(argv, cwd="", background=False):
         )
 
     if decision.needs_wyhiwr:
-        cmd_str = " ".join(argv)
-        literal_summary = f"eseguire comando: {cmd_str}"
+        literal_summary = f"eseguire il comando: {mostrato}"
         security.register_pending_action(
             "shell",
             {"argv": list(argv), "cwd": resolved_cwd},

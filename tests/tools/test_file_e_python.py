@@ -90,9 +90,12 @@ def test_python_runner_sandbox_matplotlib_and_restrictions(tmp_path, monkeypatch
     assert (fuori / "out.txt").exists()
 
     # Eliminare fuori e lanciare programmi: vietato anche con conferma.
-    assert fp.python(f"import os; os.remove('{g}')").startswith("Vietato")
+    # Moduli fuori dal sottoinsieme libero: prima la conferma, poi il runner vieta comunque.
+    for codice in (f"import os; os.remove('{g}')", "import subprocess; subprocess.run(['cmd', '/c', 'echo'])"):
+        assert fp.python(codice).startswith("IN ATTESA")
+        _risponde("sì")
+        assert fp.conferma().startswith("Vietato")
     assert (fuori / "out.txt").exists()
-    assert fp.python("import subprocess; subprocess.run(['cmd', '/c', 'echo'])").startswith("Vietato")
 
 
 def test_python_env_allowlist_hides_api_keys(tmp_path, monkeypatch):
@@ -105,11 +108,16 @@ def test_python_env_allowlist_hides_api_keys(tmp_path, monkeypatch):
 
     captured = {}
 
-    def fake_run(_cmd, **kwargs):
-        captured["env"] = kwargs["env"]
-        return type("R", (), {"returncode": 0, "stdout": "ok\n", "stderr": ""})()
+    class FakePopen:
+        returncode = 0
 
-    monkeypatch.setattr(fp.subprocess, "run", fake_run)
+        def __init__(self, _cmd, **kwargs):
+            captured["env"] = kwargs["env"]
+
+        def communicate(self, timeout=None):
+            return "ok\n", ""
+
+    monkeypatch.setattr(fp.subprocess, "Popen", FakePopen)
     assert fp.python("print('ok')") == "ok"
     env = captured["env"]
     assert "GEMINI_API_KEY" not in env
@@ -133,9 +141,9 @@ def test_python_librerie_requires_single_confirmation_even_when_tainted(tmp_path
     # Tainted via dispatcher: una sola conferma, non doppia.
     monkeypatch.setattr(fp, "_esegui_python", lambda _c, _cons, libs=(): f"eseguito:{libs}")
     state.turno_tainted = True
-    res2 = dispatcher.esegui_tool(
+    res2 = dispatcher.esegui_tool_strutturato(
         {"function": {"name": "python", "arguments": '{"codice": "print(1)", "librerie": ["scipy"]}'}}
-    )
+    )["result"]
     assert res2.startswith("IN ATTESA DI CONFERMA") and "scipy" in res2
     _risponde("sì")
     assert fp.conferma() == "eseguito:['scipy']"

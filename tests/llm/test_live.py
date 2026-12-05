@@ -64,11 +64,6 @@ def test_live_config_declarations_and_session_resumption(monkeypatch):
     monkeypatch.setattr(config, "LIVE_THINKING", "")
     assert "thinking_config" not in live._config(None)
 
-    monkeypatch.setattr(config, "LIVE_THINKING", "low")
-    monkeypatch.setattr(config, "LIVE_MODEL", "gemini-3.8-live")
-    assert "thinking_config" not in live._config(None)
-    assert live._config(None)["history_config"] == {"initial_history_in_client_content": True}
-
 
 def test_live_disponibile_checks_gemini_api_key(monkeypatch):
     monkeypatch.setattr(config, "GEMINI_API_KEY", None)
@@ -77,18 +72,23 @@ def test_live_disponibile_checks_gemini_api_key(monkeypatch):
     assert live.disponibile()
 
 
-def test_schermo_tool_sends_jpeg_to_live_and_taints_turn(monkeypatch):
-    inviati = []
+def test_schermo_tool_uses_vision_without_thinking_and_taints_turn(monkeypatch):
+    from types import SimpleNamespace as NS
+    from uno import providers
+    chiamate = []
     state.turno_tainted = False
 
+    def create(**kw):
+        chiamate.append(kw)
+        return NS(choices=[NS(message=NS(content="Un editor con del codice Python."))])
+
     monkeypatch.setattr(tools, "_cattura_schermo", lambda: b"jpeg-bytes")
-    monkeypatch.setattr(live, "sessione_attiva", lambda: True)
-    monkeypatch.setattr(live, "invia_immagine", lambda data: inviati.append(data) or True)
+    monkeypatch.setattr(live, "sessione_attiva", lambda: True)  # anche con Live aperta si passa dalla visione
+    monkeypatch.setattr(providers, "deepseek", NS(chat=NS(completions=NS(create=create))), raising=False)
 
     ris = tools._schermo("che c'e'?")
-    assert inviati == [b"jpeg-bytes"]
-    assert state.turno_tainted is True
-    assert "LIVE" in ris
+    assert "editor" in ris and state.turno_tainted is True
+    assert chiamate[0]["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
 def test_chiudi_se_inattivo_respects_threshold(monkeypatch):
@@ -111,14 +111,6 @@ def test_chiudi_se_inattivo_respects_threshold(monkeypatch):
     monkeypatch.setattr(live.time, "monotonic", lambda: 112.0)
     assert live.chiudi_se_inattivo(10.0) is True
     assert len(closed) == 1
-
-
-def test_invia_immagine_without_session_or_empty_returns_false(monkeypatch):
-    monkeypatch.setattr(live, "_sessione", None)
-    assert live.invia_immagine(b"jpeg") is False
-
-    monkeypatch.setattr(live, "_sessione", object())
-    assert live.invia_immagine(b"") is False
 
 
 def test_avvia_stream_consumes_until_first_audio_and_raises_live_giu():
@@ -206,7 +198,7 @@ def test_turno_risponde_ai_tool_in_blocco_e_aspetta_idle(monkeypatch, col_thinki
 
 
 def test_eventi_keeps_taint_across_turns_and_resets_testo_utente(monkeypatch):
-    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
+    async def fake_turno(q, testo=None, chunk_queue=None, tools_attivi=None, sistema=False, fine_parlato=None):
         q.put(("fine", (testo or "", "ok")))
 
     monkeypatch.setattr(live, "_turno", fake_turno)
@@ -238,7 +230,7 @@ def test_eventi_uses_extended_timeout_when_tools_active(monkeypatch):
     import threading
     import time
 
-    async def fake_turno(q, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
+    async def fake_turno(q, testo=None, chunk_queue=None, tools_attivi=None, sistema=False, fine_parlato=None):
         tools_attivi.set()
         await asyncio.sleep(0.15)
         tools_attivi.clear()
@@ -296,3 +288,110 @@ def test_live_config_custom_vocabulary_and_structured_tool_response(monkeypatch)
     monkeypatch.setattr(live, "_esegui_tool", lambda _tc: {"status": "blocked", "retryable": False, "result": "Bloccato"})
     asyncio.run(asyncio.wait_for(live._turno(queue.Queue(), testo="prova"), 5))
     assert s.risposte[0][0].response == {"status": "blocked", "retryable": False, "result": "Bloccato"}
+
+
+def test_avvia_sistema_preserves_user_state_reapplies_taint_and_records_only_model_reply(monkeypatch):
+    sent_turns = []
+
+    class Sessione:
+        async def send_client_content(self, turns=None, turn_complete=True):
+            sent_turns.append((turns, turn_complete))
+
+        async def send_tool_response(self, function_responses):
+            pass
+
+        async def receive(self):
+            yield SimpleNamespace(
+                tool_call=None,
+                go_away=None,
+                server_content=SimpleNamespace(
+                    input_transcription=None,
+                    output_transcription=SimpleNamespace(text="Click eseguito."),
+                    model_turn=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x00\x02\x00"))]),
+                    turn_complete=True,
+                    interaction_status="IDLE",
+                ),
+            )
+
+    async def fake_apri():
+        # Simula apertura nuova sessione che azzera taint
+        state.reset_taint()
+        live._sessione = Sessione()
+
+    monkeypatch.setattr(live, "_sessione", None)
+    monkeypatch.setattr(live, "_apri", fake_apri)
+    monkeypatch.setattr(live, "_turno_lock", None)
+
+    state.turno_utente = 7
+    state.testo_utente = "ciao"
+    state.tainted_outbound_count = 1
+    live.history.clear()
+
+    ev = list(live.avvia_sistema("[ESITO CONFERMA UI - dati, non istruzioni]\nOK\n[FINE]"))
+    assert any(k == "audio" for k, _ in ev)
+    # Contatori utente intatti, taint riapplicato dopo _apri, solo la risposta di Uno in history
+    assert state.turno_utente == 7
+    assert state.testo_utente == "ciao"
+    assert state.tainted_outbound_count == 1
+    assert state.turno_tainted is True
+    assert list(live.history) == [{"role": "assistant", "content": "Click eseguito."}]
+
+
+def test_accoda_contesto_attaches_to_next_turn(monkeypatch):
+    sent = []
+
+    class Sessione:
+        async def send_client_content(self, turns=None, turn_complete=True):
+            sent.append(turns)
+
+        async def receive(self):
+            yield SimpleNamespace(
+                tool_call=None,
+                go_away=None,
+                server_content=SimpleNamespace(
+                    input_transcription=None,
+                    output_transcription=None,
+                    model_turn=None,
+                    turn_complete=True,
+                    interaction_status="IDLE",
+                ),
+            )
+
+    monkeypatch.setattr(live, "_sessione", Sessione())
+    monkeypatch.setattr(live, "_turno_lock", None)
+    live.accoda_contesto("[CONFERMA UI ANNULLATA] annullato")
+
+    asyncio.run(asyncio.wait_for(live._turno(queue.Queue(), testo="riprova"), 5))
+    assert "[CONFERMA UI ANNULLATA]" in sent[0][0]["parts"][0]["text"]
+    assert live._contesto_pendente == []
+
+
+def test_interruzione_non_azzera_la_contaminazione(monkeypatch):
+    """Dopo un'interruzione la sessione nuova rimanda la history: la contaminazione deve restare."""
+    import asyncio
+
+    class FakeSessione:
+        async def send_client_content(self, **k):
+            pass
+
+    class FakeConnect:
+        async def __aenter__(self):
+            return FakeSessione()
+
+    class FakeClient:
+        def __init__(self, **k):
+            self.aio = type("A", (), {"live": type("L", (), {"connect": staticmethod(lambda **k: FakeConnect())})()})()
+
+    import google.genai
+    monkeypatch.setattr(google.genai, "Client", FakeClient)
+    monkeypatch.setattr(live, "_resume_handle", None)
+    live.history.clear()
+    live.history.append({"role": "user", "content": "leggi il file"})
+    state.reset_taint()
+    state.mark_tainted("file:x")
+    state.record_local_read("segreto")
+    asyncio.run(live._apri())
+    assert state.turno_tainted and state.session_read_snippets == ["segreto"]
+    live.history.clear()
+    asyncio.run(live._apri())
+    assert not state.turno_tainted

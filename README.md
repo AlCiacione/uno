@@ -118,17 +118,16 @@ uno/
   core/
     events.py          EventBus a priorita'
     orchestrator.py    Orchestrator asyncio (thread uno-core)
-    policy.py          DND, cooldown, coda differita, gatekeeper
+    policy.py          DND, cooldown, coda differita
     security.py        blacklist percorsi e redactor log
     state.py           stato condiviso tra thread
   daemon/
-    context_watcher.py finestra attiva, fullscreen, mic, risorse
+    context_watcher.py fullscreen, mic, risorse
     file_watcher.py    cartelle osservate
     notifications.py   notifiche Windows (whitelist rigida)
   llm/
     live.py            motore Gemini 4 Live
     pensa.py           tool pensaci_bene
-    history.py         cronologia della conversazione
     apprendimento.py   memoria che impara da sola
   tools/
     dispatcher.py      dispatch unico e taint gating

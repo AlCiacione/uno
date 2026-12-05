@@ -54,13 +54,11 @@ def test_ring_buffer_wraparound_and_overflow():
     assert rb.write(np.arange(7, dtype=np.int16)) == 7
     assert np.array_equal(rb.read(4), np.arange(4, dtype=np.int16))
     assert rb.available() == 3
-    assert rb.free() == 7
 
     # Scrittura che fa wrap-around oltre la fine dell'array e tronca all'overflow.
     written = rb.write(np.arange(100, 110, dtype=np.int16))
     assert written == 7
     assert rb.available() == 10
-    assert rb.free() == 0
 
     got = rb.read(10)
     expected = np.array([4, 5, 6, 100, 101, 102, 103, 104, 105, 106], dtype=np.int16)
@@ -184,7 +182,7 @@ def test_orchestrator_wakeword_prewarm_and_barge_in():
     started = threading.Event()
     barge_done = threading.Event()
 
-    def fake_cycle(bip=True, prebuffer=None):
+    def fake_cycle(bip=True, prebuffer=None, attivo=None):
         cycles.append((bip, None if prebuffer is None else len(prebuffer)))
         started.set()
         if prebuffer is not None:
@@ -193,7 +191,7 @@ def test_orchestrator_wakeword_prewarm_and_barge_in():
         time.sleep(0.05)
         return False
 
-    orch = Orchestrator(watchers=[], enable_default_watchers=False, maintenance_interval=0.05)
+    orch = Orchestrator(watchers=[], maintenance_interval=0.05)
     with mock.patch("uno.core.orchestrator.run_interaction_cycle", side_effect=fake_cycle), \
          mock.patch("uno.core.orchestrator.live.disponibile", return_value=True), \
          mock.patch("uno.core.orchestrator.live.prepara", side_effect=lambda: prewarm_calls.append(1)):

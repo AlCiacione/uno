@@ -126,18 +126,18 @@ def _weather(city, bucket):
     d = resp.json()
     cur, h, day = d["current"], d["hourly"], d["daily"]
     righe = [f"Meteo a {resolved_name}. Adesso ({cur['time'][11:16]}): {cur['temperature_2m']:.0f} gradi, "
-             f"percepiti {cur['apparent_temperature']:.0f}, {_cielo(cur['weather_code'])}, "
+             f"percepiti {cur['apparent_temperature']:.0f}, {_CIELO.get(cur['weather_code'], 'cielo variabile')}, "
              f"vento {cur['wind_speed_10m']:.0f} km/h."]
     # Prossime 12 ore, ogni 3: copre "stasera" senza gonfiare il prompt.
     i0 = next((i for i, t in enumerate(h["time"]) if t > cur["time"]), len(h["time"]))
-    prossime = [f"{h['time'][i][11:16]} {h['temperature_2m'][i]:.0f} gradi, {_cielo(h['weather_code'][i])}, "
+    prossime = [f"{h['time'][i][11:16]} {h['temperature_2m'][i]:.0f} gradi, {_CIELO.get(h['weather_code'][i], 'cielo variabile')}, "
                 f"pioggia {h['precipitation_probability'][i]}%" for i in range(i0 + 2, min(i0 + 14, len(h["time"])), 3)]
     if prossime:
         righe.append("Prossime ore: " + "; ".join(prossime) + ".")
     giorni = ["oggi", "domani", "dopodomani"]
     righe.append("Giorni: " + "; ".join(
         f"{giorni[i]} minima {day['temperature_2m_min'][i]:.0f}, massima {day['temperature_2m_max'][i]:.0f}, "
-        f"{_cielo(day['weather_code'][i])}, pioggia fino al {day['precipitation_probability_max'][i]}%"
+        f"{_CIELO.get(day['weather_code'][i], 'cielo variabile')}, pioggia fino al {day['precipitation_probability_max'][i]}%"
         for i in range(min(3, len(day["time"])))) + ".")
     return " ".join(righe)
 
@@ -149,11 +149,6 @@ _CIELO = {0: "sereno", 1: "quasi sereno", 2: "poco nuvoloso", 3: "coperto", 45: 
           75: "neve forte", 77: "nevischio", 80: "rovesci deboli", 81: "rovesci", 82: "rovesci violenti",
           85: "rovesci di neve", 86: "rovesci di neve", 95: "temporale", 96: "temporale con grandine",
           99: "temporale con grandine"}
-
-
-def _cielo(codice):
-    """Descrizione del codice WMO; 'cielo variabile' se sconosciuto o mancante."""
-    return _CIELO.get(codice, "cielo variabile")
 
 
 def get_weather(city):
@@ -187,13 +182,18 @@ def search_web(query):
         return f"Errore ricerca web: {e}"
 
 
+def _url_http(url):
+    """URL normalizzato (https se manca lo schema), o None se non valido."""
+    if not re.match(r'^https?://', url, re.IGNORECASE):
+        url = "https://" + url
+    return url if re.match(r'^https?://[^\s"<>]+$', url, re.IGNORECASE) else None
+
+
 def leggi_pagina(url, domanda=""):
     """Tool LLM: testo di una pagina web via Tavily Extract, come dati non fidati.
     Con 'domanda' Tavily restituisce solo i passaggi pertinenti invece della pagina intera."""
-    url = (url or "").strip()
-    if not re.match(r'^https?://', url, re.IGNORECASE):
-        url = "https://" + url
-    if not re.match(r'^https?://[^\s"<>]+$', url, re.IGNORECASE):
+    url = _url_http((url or "").strip())
+    if url is None:
         return "Errore: URL non valido."
     if not config.TAVILY_API_KEY:
         return "Errore: Chiave API Tavily non configurata (TAVILY_API_KEY)."
@@ -255,9 +255,8 @@ def open_url(url):
     url = (url or "").strip()
     if not url:
         return "Errore: URL mancante."
-    if not re.match(r'^https?://', url, re.IGNORECASE):
-        url = "https://" + url
-    if not re.match(r'^https?://[^\s"<>]+$', url, re.IGNORECASE):
+    url = _url_http(url)
+    if url is None:
         return "Errore: URL non valido."
     try:
         webbrowser.open(url)
@@ -314,10 +313,60 @@ def _attendi_fine(nome, frase):
     _avvisa(frase)
 
 
+_timer_lock = threading.Lock()
+_timer_attivi: dict[int, dict] = {}  # numero -> {"timer", "fine" (time.time), "testo"}
+_timer_numero = 0
+
+
+def _scade(numero, frase):
+    with _timer_lock:
+        _timer_attivi.pop(numero, None)
+    _avvisa(frase)
+
+
+def _descrivi_timer(numero, t):
+    resta = max(0.0, (t["fine"] - time.time()) / 60)
+    quando = time.strftime("%H:%M", time.localtime(t["fine"]))
+    durata = f"{resta:.0f} minuti" if resta >= 1 else f"{resta * 60:.0f} secondi"
+    return f"timer {numero}{' (' + t['testo'] + ')' if t['testo'] else ''}: scade alle {quando}, tra {durata}"
+
+
+def _timer_annulla(valore):
+    """Annulla per numero, per testo o 'tutti'; se il testo e' ambiguo elenca i candidati."""
+    v = valore.strip().lower()
+    tutti = v in ("tutti", "tutto", "*")
+    with _timer_lock:
+        if not _timer_attivi:
+            return "Nessun timer attivo da annullare."
+        if tutti or (not v and len(_timer_attivi) == 1):
+            scelti = list(_timer_attivi)
+        elif v.isdigit():
+            scelti = [int(v)] if int(v) in _timer_attivi else []
+        else:
+            scelti = [n for n, t in _timer_attivi.items() if v and v in t["testo"].lower()]
+        if len(scelti) > 1 and not tutti:
+            return "Piu' timer corrispondono: " + "; ".join(_descrivi_timer(n, _timer_attivi[n]) for n in scelti) \
+                + ". Chiedi a Giacomo quale annullare e richiama con il numero."
+        if not scelti:
+            return "Errore: nessun timer corrisponde. Attivi: " + "; ".join(
+                _descrivi_timer(n, t) for n, t in _timer_attivi.items())
+        for n in scelti:
+            _timer_attivi.pop(n)["timer"].cancel()
+    return f"Annullat{'i' if len(scelti) > 1 else 'o'} {len(scelti)} timer."
+
+
 def promemoria(azione, valore="", testo=""):
     """Tool LLM: 'timer' avvisa dopo N minuti (threading.Timer), 'processo' avvisa quando
-    un eseguibile termina (thread che polla _processo_attivo via _attendi_fine)."""
-    valore, testo = str(valore).strip(), (testo or "").strip()
+    un eseguibile termina (thread che polla _processo_attivo via _attendi_fine);
+    'elenco' e 'annulla' gestiscono i timer attivi."""
+    global _timer_numero
+    valore, testo = str(valore or "").strip(), (testo or "").strip()
+    if azione == "elenco":
+        with _timer_lock:
+            attivi = [_descrivi_timer(n, t) for n, t in sorted(_timer_attivi.items())]
+        return ("Timer attivi: " + "; ".join(attivi) + ".") if attivi else "Nessun timer attivo."
+    if azione == "annulla":
+        return _timer_annulla(valore or testo)
     if azione == "timer":
         try:
             minuti = float(valore.replace(",", "."))
@@ -326,10 +375,15 @@ def promemoria(azione, valore="", testo=""):
         if not 0 < minuti <= 1440:
             return "Errore: i minuti devono essere tra 0 e 1440."
         frase = f"Ciacio, promemoria: {testo}" if testo else "Ciacio, il timer è scaduto."
-        t = threading.Timer(minuti * 60, _avvisa, [frase])
-        t.daemon = True
+        with _timer_lock:
+            _timer_numero += 1
+            numero = _timer_numero
+            t = threading.Timer(minuti * 60, _scade, [numero, frase])
+            t.daemon = True
+            _timer_attivi[numero] = {"timer": t, "fine": time.time() + minuti * 60, "testo": testo}
+            descr = _descrivi_timer(numero, _timer_attivi[numero])
         t.start()
-        return f"Promemoria impostato tra {valore} minuti."
+        return f"Impostato {descr}."
     if azione == "processo":
         if not re.fullmatch(r"[\w.\- ]{1,64}", valore):
             return "Errore: per 'processo' serve il nome dell'eseguibile in 'valore' (es. fluent.exe)."
@@ -342,7 +396,7 @@ def promemoria(azione, valore="", testo=""):
         frase = f"Il processo {nome} è terminato." + (f" {testo}" if testo else "")
         threading.Thread(target=_attendi_fine, args=(nome, frase), daemon=True).start()
         return f"Ti avviso quando {nome} termina."
-    return "Errore: azione deve essere 'timer' o 'processo'."
+    return "Errore: azione deve essere 'timer', 'processo', 'elenco' o 'annulla'."
 
 
 # --- Controllo PC: tasti multimediali, appunti, schermo -------------------
@@ -439,39 +493,31 @@ def _cattura_schermo():
 
 
 def _schermo(domanda):
-    """Cattura lo schermo: se Gemini Live e' attivo invia il JPEG direttamente nella
-    sessione multimodale (0 hop extra); altrimenti ripiega su DeepSeek vision."""
+    """Cattura lo schermo e lo fa descrivere a DeepSeek vision; il testo torna come dato non fidato.
+
+    Mandare l'immagine dentro la sessione Gemini Live non funziona (prove del 4/12:
+    10 su 10 il modello diceva di non vederla o inventava), quindi la strada e' una sola."""
     try:
         jpeg_bytes = _cattura_schermo()
     except Exception as e:
         return f"Errore cattura schermo: {e}"
-    try:
-        from ..llm import live
-        if live.sessione_attiva() and live.invia_immagine(jpeg_bytes):
-            richiesta = domanda or "Cosa c'è sullo schermo?"
-            return _frame_untrusted(
-                "SCHERMO INVIATO A LIVE",
-                f"Screenshot attuale inviato nella sessione Live. Rispondi in base a cio' che vedi: {richiesta}",
-            )
-    except Exception:
-        pass
     data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()
     try:
         from .. import providers
-        groq = config.VISION_PROVIDER == "groq"
-        client = providers.groq if groq else providers.deepseek
+        client = providers.deepseek
         if client is None:
             return "Errore: provider vision non configurato."
         # Risposta breve in testo semplice: la rielabora l'LLM principale e ogni
         # token generato qui e' latenza (misurati ~2,9 s con 400 token di markdown).
         richiesta = ((domanda or "Cosa c'è sullo schermo?")
                      + " Rispondi in italiano, massimo 3 frasi, testo semplice senza markdown.")
+        # Ragionamento spento: col thinking i 200 token finivano tutti nel ragionamento
+        # e la descrizione tornava vuota.
         resp = client.chat.completions.create(
-            model=config.VISION_MODEL, max_tokens=200,
+            model=config.VISION_MODEL, max_tokens=200, extra_body={"thinking": {"type": "disabled"}},
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": richiesta},
-                {"type": "image_url", "image_url": {"url": data_url}}]}],
-            extra_body={"reasoning_format": "hidden"} if groq else None)
+                {"type": "image_url", "image_url": {"url": data_url}}]}])
         testo = (resp.choices[0].message.content or "").strip()
     except Exception as e:
         return f"Errore analisi schermo: {e}"
@@ -547,17 +593,24 @@ def memoria(azione, fatto="", esatto=False):
                     return "Lo sapevo già."
                 _memoria_salva((fatti + [fatto])[-config.MEMORIA_MAX_FATTI:])
                 return "Memorizzato."
-            rimasti = [
-                x for x in fatti
-                if (x.lower() != fatto.lower() if esatto else fatto.lower() not in x.lower())
-            ]
-            n = len(fatti) - len(rimasti)
-            if not n:
+            via = [x for x in fatti if (x.lower() == fatto.lower() if esatto else fatto.lower() in x.lower())]
+            if not via:
                 return f"Nessun fatto in memoria contiene '{fatto}'."
-            _memoria_salva(rimasti)
-            return f"Dimenticati {n} fatti." if n > 1 else "Dimenticato 1 fatto."
+            if len(via) == 1:
+                _memoria_salva([x for x in fatti if x not in via])
+                return f"Dimenticato: {via[0]}"
     except Exception as e:
         return f"Errore memoria: {e}"
+    # Piu' fatti insieme: prima Giacomo sente quali ("fatto" ne toccava 80 su 80).
+    from .file_e_python import _chiedi
+
+    def _cancella():
+        with _memoria_lock:
+            _memoria_salva([x for x in _memoria_carica() if x not in via])
+        return f"Dimenticati {len(via)} fatti."
+    elenco = "; ".join(via[:5]) + (f" e altri {len(via) - 5}" if len(via) > 5 else "")
+    return _chiedi(f"dimenticare {len(via)} ricordi: {elenco}", _cancella, tool_name="memoria",
+                   args={"azione": "dimentica", "fatti": via}, voice_summary=f"dimenticare {len(via)} ricordi")
 
 
 def memoria_fatti():
@@ -717,15 +770,17 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "promemoria",
-            "description": "Avviso vocale dopo N minuti ('timer') o quando un processo termina ('processo').",
+            "description": "Avviso vocale dopo N minuti ('timer') o quando un processo termina ('processo'). "
+                           "'elenco' dice i timer attivi e quanto manca; 'annulla' ne toglie uno.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "azione": {"type": "string", "enum": ["timer", "processo"]},
-                    "valore": {"type": "string", "description": "Minuti, oppure nome eseguibile (es. fluent.exe)."},
+                    "azione": {"type": "string", "enum": ["timer", "processo", "elenco", "annulla"]},
+                    "valore": {"type": "string", "description": "Minuti; nome eseguibile (es. fluent.exe); per "
+                                                                "'annulla' il numero del timer, parte del testo o 'tutti'."},
                     "testo": {"type": "string", "description": "Cosa ricordare."},
                 },
-                "required": ["azione", "valore"],
+                "required": ["azione"],
             },
         },
     },
@@ -760,6 +815,7 @@ TOOLS_SCHEMA = [
                 "properties": {
                     "azione": {"type": "string", "enum": ["ricorda", "dimentica"]},
                     "fatto": {"type": "string", "description": "Fatto breve, o testo da cercare per 'dimentica'."},
+                    "esatto": {"type": "boolean", "description": "Per 'dimentica': solo il fatto con questo testo esatto."},
                 },
                 "required": ["azione", "fatto"],
             },
@@ -775,9 +831,11 @@ TOOLS_SCHEMA = [
     },
 ]
 
-# File, python, conferma e shell/task vivono nei rispettivi moduli: qui solo la registrazione.
+# File, python, conferma, shell/task, ui_control e browser vivono nei rispettivi moduli: qui solo la registrazione.
+from .browser_cdp import SCHEMA as _SCHEMA_BROWSER, STRUMENTI as _STRUMENTI_BROWSER  # noqa: E402
 from .file_e_python import SCHEMA as _SCHEMA_FILE, STRUMENTI as _STRUMENTI_FILE  # noqa: E402
 from .shell import SCHEMA as _SCHEMA_SHELL, STRUMENTI as _STRUMENTI_SHELL  # noqa: E402
+from .ui_control import SCHEMA as _SCHEMA_UI, STRUMENTI as _STRUMENTI_UI  # noqa: E402
 
-AVAILABLE_TOOLS |= _STRUMENTI_FILE | _STRUMENTI_SHELL
-TOOLS_SCHEMA += _SCHEMA_FILE + _SCHEMA_SHELL
+AVAILABLE_TOOLS |= _STRUMENTI_FILE | _STRUMENTI_SHELL | _STRUMENTI_UI | _STRUMENTI_BROWSER
+TOOLS_SCHEMA += _SCHEMA_FILE + _SCHEMA_SHELL + _SCHEMA_UI + _SCHEMA_BROWSER

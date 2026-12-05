@@ -2,12 +2,13 @@
 
 La sessione resta aperta fra un turno e l'altro (aprirla costa ~0,6-1 s) e si
 riapre da sola se cade; una sessione nuova riceve gli ultimi turni della
-history condivisa.
+history.
 
-Uso: avvia(audio16=...) o avvia(testo=...) o avvia_stream(chunk_queue=...) -> iteratore di eventi
+Uso: avvia_stream(chunk_queue) -> iteratore di eventi
   ("utente", trascrizione finora) | ("testo", pezzo detto) | ("audio", PCM int16 24 kHz con effetto)
 Solleva LiveGiu se fallisce prima del primo audio."""
 import asyncio
+from collections import deque
 import hashlib
 import os
 import random
@@ -26,9 +27,8 @@ from ..logging_setup import conv_logger, logger
 from ..tools.dispatcher import ATTESA as _ATTESA, GIORNI as _GIORNI, esegui_tool_strutturato as _esegui_tool
 from ..tools.tools import AVAILABLE_TOOLS, TOOLS_SCHEMA, memoria_prompt
 from . import apprendimento, pensa
-from .history import ConversationManager
 
-history = ConversationManager(config.SYSTEM_PROMPT)
+history = deque(maxlen=config.LIVE_STORIA_MESSAGGI)  # ultimi messaggi {role, content}
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
 _ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (turni normali)
@@ -47,14 +47,55 @@ _apertura = None   # context manager di connect(), per chiuderla
 _turno_lock = None  # asyncio.Lock creato nel loop: un turno alla volta sulla sessione
 _ultimo_uso = 0.0  # timestamp monotono dell'ultimo utilizzo della sessione Live
 _resume_handle = None  # handle di session_resumption per riconnessioni trasparenti
+_chiave_errata = False  # la chiave Gemini e' stata rifiutata: inutile ritentare fino al riavvio
+_contesto_lock = threading.Lock()
+_contesto_pendente: list[str] = []
+
+
+def accoda_contesto(testo: str) -> None:
+    """Accoda contesto passivo da allegare al turno successivo senza interrompere Live."""
+    t = str(testo or "").strip()
+    if not t:
+        return
+    with _contesto_lock:
+        _contesto_pendente.append(t)
+        if len(_contesto_pendente) > 5:
+            del _contesto_pendente[:-5]
+
+
+def _consuma_contesto() -> str:
+    with _contesto_lock:
+        if not _contesto_pendente:
+            return ""
+        items = _contesto_pendente[:]
+        _contesto_pendente.clear()
+    return "\n".join(items)
 
 
 class LiveGiu(Exception):
     """Live non ha dato audio: il turno va rifatto col motore classico."""
 
 
+class ChiaveErrata(Exception):
+    """Google ha rifiutato la chiave Gemini: ritentare non serve."""
+
+
 def disponibile():
-    return bool(config.GEMINI_API_KEY)
+    return bool(config.GEMINI_API_KEY) and not _chiave_errata
+
+
+def motivo_non_disponibile():
+    """Frase da dire a Giacomo quando Live non si puo' usare."""
+    if not config.GEMINI_API_KEY:
+        return "Chiave Gemini mancante: impossibile avviare Live."
+    if _chiave_errata:
+        return "La chiave Gemini non è valida: controlla GEMINI_API_KEY nel file .env e riavviami."
+    return ""
+
+
+def _e_errore_chiave(e: BaseException) -> bool:
+    testo = str(e).lower()
+    return any(k in testo for k in ("api key not valid", "api_key_invalid", "api key expired", "invalid api key"))
 
 
 def _config(resume_handle=None):
@@ -78,10 +119,7 @@ def _config(resume_handle=None):
            "session_resumption": {"handle": resume_handle} if resume_handle else {},
            # La fine della frase la decide UNO (Silero VAD) e l'audio arriva senza silenzio finale.
            "realtime_input_config": {"automatic_activity_detection": {"disabled": True}}}
-    # Su gemini-4-live history_config fa prendere il primo messaggio testuale per storia: nessuna risposta.
-    if not resume_handle and "gemini-4-live" not in config.LIVE_MODEL:
-        cfg["history_config"] = {"initial_history_in_client_content": True}
-    if config.LIVE_THINKING and ("gemini-4-live" in config.LIVE_MODEL or "extended-thinking" in config.LIVE_MODEL):
+    if config.LIVE_THINKING:
         cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
     return cfg
 
@@ -92,11 +130,18 @@ async def _apri():
     t0 = time.perf_counter()
     # Live sta solo su v1beta: col default dell'SDK 3.x la connessione da' 404.
     client = genai.Client(api_key=config.GEMINI_API_KEY, http_options={"api_version": "v1beta"})
+    global _chiave_errata
+    if _chiave_errata:
+        raise ChiaveErrata("chiave Gemini rifiutata in precedenza")
     resuming = bool(_resume_handle)
     try:
         _apertura = client.aio.live.connect(model=config.LIVE_MODEL, config=_config(_resume_handle))
         _sessione = await _apertura.__aenter__()
-    except Exception:
+    except Exception as e:
+        if _e_errore_chiave(e):
+            _chiave_errata = True
+            logger.error(f"[LIVE] chiave Gemini rifiutata: {e}")
+            raise ChiaveErrata(str(e)) from e
         if not resuming:
             raise
         logger.info("[LIVE] handle session_resumption scaduto: apro sessione nuova")
@@ -106,19 +151,26 @@ async def _apri():
         _sessione = await _apertura.__aenter__()
     _ultimo_uso = time.monotonic()
     if not resuming:
-        state.reset_taint()
+        # La contaminazione si azzera solo se la sessione parte davvero vuota: dopo
+        # un'interruzione si rimanda la history, che puo' contenere dati esterni letti.
+        # Il reset vero (azzera()) svuota la history e azzera la contaminazione a parte.
+        if not history:
+            state.reset_taint()
         turni = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
-                 for m in history.messages[1:]
-                 if m["role"] in ("user", "assistant") and m.get("content")]
-        if turni[-config.LIVE_STORIA_MESSAGGI:]:
-            await _sessione.send_client_content(turns=turni[-config.LIVE_STORIA_MESSAGGI:], turn_complete=False)
+                 for m in list(history)]  # copia: _registra scrive da un altro thread
+        if turni:
+            await _sessione.send_client_content(turns=turni, turn_complete=False)
     logger.info(f"[LIVE] sessione {'ripresa' if resuming else 'aperta'} in {time.perf_counter() - t0:.2f}s ({config.LIVE_MODEL})")
 
 
-async def _chiudi():
-    global _sessione, _apertura
+async def _chiudi(dimentica=False):
+    """Chiude la sessione; con dimentica=True scarta anche l'handle di ripresa, cosi' la
+    prossima sessione e' nuova davvero (dopo un'interruzione o un reset)."""
+    global _sessione, _apertura, _resume_handle
     a = _apertura
     _sessione = _apertura = None
+    if dimentica:
+        _resume_handle = None
     if a is not None:
         try:
             await a.__aexit__(None, None, None)
@@ -126,25 +178,16 @@ async def _chiudi():
             pass
 
 
-async def _manda(audio16, testo):
+def _quando():
     ora = datetime.now()
-    quando = f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
-    if testo:
-        await _sessione.send_client_content(
-            turns=[{"role": "user", "parts": [{"text": f"{testo}\n{quando}"}]}], turn_complete=True)
-        return
-    await _sessione.send_client_content(turns=[{"role": "user", "parts": [{"text": quando}]}],
-                                        turn_complete=False)
-    from google.genai import types
-    await _sessione.send_realtime_input(activity_start={})
-    for i in range(0, len(audio16), 8000):  # registrazione gia' completa: blocchi da 0,5 s senza pause
-        await _sessione.send_realtime_input(
-            audio=types.Blob(data=audio16[i:i + 8000].tobytes(), mime_type="audio/pcm;rate=16000"))
-    await _sessione.send_realtime_input(activity_end={})
+    return f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
 
 
-async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attivi=None):
-    """Un turno sulla sessione (buffer o streaming): eventi in coda, ('fine', (sentito, detto)) alla fine."""
+async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistema=False, fine_parlato=None):
+    """Un turno sulla sessione (testo/sistema o audio in streaming): eventi in coda, ('fine', (sentito, detto)) alla fine.
+
+    In streaming il turno sul server parte solo col primo blocco di parlato: un ciclo
+    di ascolto senza parole non apre nulla e non lascia tracce nel contesto."""
     global _turno_lock, _ultimo_uso
     _turno_lock = _turno_lock or asyncio.Lock()
     async with _turno_lock:
@@ -152,21 +195,21 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
         for tentativo in (1, 2):  # sessione scaduta fra un turno e l'altro: si riapre una volta
             try:
                 if _sessione is None:
+                    saved_outbound = state.tainted_outbound_count
                     await _apri()
-                if chunk_queue is not None:
-                    ora = datetime.now()
-                    quando = f"[{_GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}]"
+                    if sistema:
+                        state.tainted_outbound_count = saved_outbound
+                if sistema:
+                    state.mark_tainted("wyhiwr_result")
+                if chunk_queue is None:
+                    extra_ctx = _consuma_contesto()
+                    meta_quando = f"{extra_ctx}\n{_quando()}" if extra_ctx else _quando()
                     await _sessione.send_client_content(
-                        turns=[{"role": "user", "parts": [{"text": quando}]}],
-                        turn_complete=False,
-                    )
-                    await _sessione.send_realtime_input(activity_start={})
-                else:
-                    await _manda(audio16, testo)
+                        turns=[{"role": "user", "parts": [{"text": f"{testo}\n{meta_quando}"}]}], turn_complete=True)
                 break
-            except Exception:
+            except Exception as e:
                 await _chiudi()
-                if tentativo == 2:
+                if tentativo == 2 or isinstance(e, ChiaveErrata):
                     raise
 
         from google.genai import types
@@ -176,22 +219,35 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
         gruppo_chiuso = asyncio.Event()  # turn_complete dopo le tool call: il gruppo e' completo
         invio = None
         inizio = time.monotonic()
+        avviato = asyncio.Event()  # primo blocco di parlato inviato: il turno sul server e' aperto
 
         async def _invia_stream():
-            while not state.stop_event.is_set():
-                try:
-                    chunk = await asyncio.to_thread(chunk_queue.get, True, 0.05)
-                except queue.Empty:
-                    continue
-                if chunk is None:
-                    break
-                pcm = np.asarray(chunk, dtype=np.int16).reshape(-1)
-                if len(pcm) > 0 and _sessione is not None:
+            try:
+                while not state.stop_event.is_set():
+                    try:
+                        chunk = await asyncio.to_thread(chunk_queue.get, True, 0.05)
+                    except queue.Empty:
+                        continue
+                    if chunk is None:
+                        break
+                    pcm = np.asarray(chunk, dtype=np.int16).reshape(-1)
+                    if len(pcm) == 0 or _sessione is None:
+                        continue
+                    if not avviato.is_set():
+                        extra_ctx = _consuma_contesto()
+                        meta_quando = f"{extra_ctx}\n{_quando()}" if extra_ctx else _quando()
+                        await _sessione.send_client_content(
+                            turns=[{"role": "user", "parts": [{"text": meta_quando}]}], turn_complete=False)
+                        await _sessione.send_realtime_input(activity_start={})
+                        avviato.set()
                     await _sessione.send_realtime_input(
                         audio=types.Blob(data=pcm.tobytes(), mime_type="audio/pcm;rate=16000")
                     )
-            if _sessione is not None:
-                await _sessione.send_realtime_input(activity_end={})
+                if avviato.is_set() and _sessione is not None:
+                    await _sessione.send_realtime_input(activity_end={})
+            finally:
+                if fine_parlato is not None:
+                    fine_parlato.set()
 
         # shortcut: un tool veloce aspetta il piu' lento del gruppo; da rifare (vedi HANDOFF.md, 'Toppe e debiti').
         async def _rispondi():
@@ -228,6 +284,15 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
 
         sender_task = asyncio.create_task(_invia_stream()) if chunk_queue is not None else None
         try:
+            if sender_task is not None:
+                attesa_avvio = asyncio.create_task(avviato.wait())
+                try:
+                    await asyncio.wait({attesa_avvio, sender_task}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    attesa_avvio.cancel()
+                if not avviato.is_set():
+                    sender_task.result()  # rilancia un eventuale errore d'invio
+                    attesi = 0  # nessun parlato: nessun turno sul server, niente da ricevere
             while attesi > 0 or pending_tools:
                 async for r in _sessione.receive():
                     if getattr(r, "session_resumption_update", None):
@@ -294,8 +359,17 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
                         break
                 else:
                     raise ConnectionError("sessione Live chiusa a meta' turno")
-        except BaseException:
-            await _chiudi()  # interrotto o rotto: la prossima volta si riparte da una sessione pulita
+        except BaseException as e:
+            # Interrotto (barge-in, F8, stop) o scaduto: la generazione resta a meta' sul server e
+            # riprendere quella sessione farebbe ripartire l'avanzo della risposta vecchia. Si
+            # riparte da una sessione nuova con la history, dove il turno troncato e' gia' scritto.
+            interrotto = isinstance(e, (asyncio.CancelledError, TimeoutError))
+            if interrotto and ("".join(sentito).strip() or "".join(detto).strip()):
+                if "".join(sentito).strip():
+                    history.append({"role": "user", "content": "".join(sentito).strip()})
+                if "".join(detto).strip():
+                    history.append({"role": "assistant", "content": "".join(detto).strip() + " [interrotto]"})
+            await _chiudi(dimentica=interrotto)
             raise
         finally:
             if tools_attivi is not None:
@@ -309,20 +383,26 @@ async def _turno(eventi, audio16=None, testo=None, chunk_queue=None, tools_attiv
                     t.cancel()
             pending_tools.clear()
             _ultimo_uso = time.monotonic()
-        eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
+        if parlato:  # la coda dell'effetto solo se c'e' stata voce: un turno vuoto resta senza audio
+            eventi.put(("audio", fx.processa(np.zeros(0, np.int16), fine=True)))
         eventi.put(("fine", ("".join(sentito).strip() or (testo or ""), "".join(detto).strip())))
 
 
-def _eventi(audio16=None, testo=None, chunk_queue=None):
-    """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno."""
+def _eventi(testo=None, chunk_queue=None, sistema=False):
+    """Generatore sincrono sugli eventi del turno; chiuderlo (o lo stop) annulla il turno.
+
+    L'attesa massima della risposta si conta dalla fine del parlato: un dettato lungo non scade."""
     q = queue.Queue()
-    state.turno_utente += 1
+    fine_parlato = threading.Event()
+    if not sistema:
+        state.turno_utente += 1
+        state.testo_utente = testo or ""
+        state.tainted_outbound_count = 0
     mio_turno = state.turno_utente
-    state.testo_utente = testo or ""
-    state.tainted_outbound_count = 0
     tools_attivi = threading.Event()
     fut = asyncio.run_coroutine_threadsafe(
-        _turno(q, audio16=audio16, testo=testo, chunk_queue=chunk_queue, tools_attivi=tools_attivi), _loop
+        _turno(q, testo=testo, chunk_queue=chunk_queue, tools_attivi=tools_attivi, sistema=sistema,
+               fine_parlato=fine_parlato), _loop
     )
     ultimo_ev = time.monotonic()
     try:
@@ -336,13 +416,15 @@ def _eventi(audio16=None, testo=None, chunk_queue=None):
                     fut.result()  # rilancia l'errore del turno
                     raise ConnectionError("turno Live finito senza 'fine'")
                 attesa_max = _ATTESA_TOOL_LENTO if tools_attivi.is_set() else _ATTESA_PRIMO_AUDIO
+                if chunk_queue is not None and not fine_parlato.is_set():
+                    ultimo_ev = time.monotonic()  # Giacomo sta ancora parlando
                 if time.monotonic() - ultimo_ev > attesa_max:
                     raise TimeoutError("Live non risponde")
                 continue
             if state.stop_event.is_set() or state.turno_utente != mio_turno:
                 return
             if tipo == "fine":
-                _registra(*dato)
+                _registra(*dato, sistema=sistema)
                 return
             ultimo_ev = time.monotonic()
             yield tipo, dato
@@ -351,17 +433,21 @@ def _eventi(audio16=None, testo=None, chunk_queue=None):
             fut.cancel()
 
 
-def _registra(sentito, detto):
-    """Turno concluso: nella history condivisa, nei log e all'apprendimento."""
+def _registra(sentito, detto, sistema=False):
+    """Turno concluso: nella history, nei log e all'apprendimento (i messaggi di sistema restano fuori)."""
+    if sistema:
+        if detto:
+            history.append({"role": "assistant", "content": detto})
+            conv_logger.info(f"UNO: {detto}")
+        return
     if not sentito:
         return
-    history.add_user(sentito)
+    history.append({"role": "user", "content": sentito})
     conv_logger.info(f"UTENTE: {sentito} (modello={config.LIVE_MODEL})")
     if detto:
-        history.add_assistant(detto)
+        history.append({"role": "assistant", "content": detto})
         conv_logger.info(f"UNO: {detto}")
         apprendimento.registra_turno(sentito, detto, tainted=state.turno_tainted)
-    history.trim()
 
 
 def _avvia_gen(gen, label):
@@ -380,14 +466,14 @@ def _avvia_gen(gen, label):
     raise LiveGiu("nessun audio")
 
 
-def avvia(audio16=None, testo=None):
-    """Iteratore degli eventi del turno, col primo audio gia' arrivato; LiveGiu se non arriva."""
-    return _avvia_gen(_eventi(audio16=audio16, testo=testo), "turno")
-
-
 def avvia_stream(chunk_queue):
     """Avvia un turno Live in streaming audio continuo da chunk_queue (int16 @ 16 kHz, None=fine)."""
     return _avvia_gen(_eventi(chunk_queue=chunk_queue), "turno stream")
+
+
+def avvia_sistema(testo: str):
+    """Avvia un turno di sistema su Live senza toccare turno_utente/testo_utente/history utente."""
+    return _avvia_gen(_eventi(testo=testo, sistema=True), "turno sistema")
 
 
 def _riprendi(prima, gen):
@@ -482,6 +568,20 @@ def chiudi(timeout=2.0):
         pass
 
 
+def azzera(timeout=2.0):
+    """Nuova sessione vera: chiude, scarta l'handle di ripresa, la history e il contesto in coda.
+
+    Con il solo handle la sessione ripresa ricordava tutto (anche i dati esterni letti)."""
+    global _resume_handle
+    try:
+        asyncio.run_coroutine_threadsafe(_chiudi(dimentica=True), _loop).result(timeout=timeout)
+    except Exception:
+        _resume_handle = None
+    history.clear()
+    with _contesto_lock:
+        _contesto_pendente.clear()
+
+
 def chiudi_se_inattivo(max_idle_s):
     """Chiude la sessione Live se aperta e inattiva da almeno max_idle_s secondi."""
     if _sessione is None or max_idle_s <= 0:
@@ -498,26 +598,3 @@ def chiudi_se_inattivo(max_idle_s):
 def sessione_attiva():
     """True se esiste una sessione Live aperta su cui inviare frame multimodali."""
     return _sessione is not None
-
-
-def invia_immagine(jpeg_bytes, mime_type="image/jpeg", timeout=5.0):
-    """Invia un frame JPEG direttamente nella sessione Live attiva (thread-safe)."""
-    if _sessione is None or not jpeg_bytes:
-        return False
-
-    async def _send():
-        from google.genai import types
-        if _sessione is None:
-            return False
-        await _sessione.send_client_content(
-            turns=[{"role": "user", "parts": [types.Part(inline_data=types.Blob(data=jpeg_bytes, mime_type=mime_type))]}],
-            turn_complete=False,
-        )
-        return True
-
-    try:
-        fut = asyncio.run_coroutine_threadsafe(_send(), _loop)
-        return bool(fut.result(timeout=timeout))
-    except Exception as e:
-        logger.warning(f"[LIVE] invio frame immagine fallito: {e}")
-        return False

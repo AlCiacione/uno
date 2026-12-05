@@ -21,7 +21,6 @@ LOG_BACKUP_COUNT = 3                  # quanti file ruotati tenere in archivio
 
 # --- LLM: Gemini 4 Live (voce + tool calling) + DeepSeek V4.1 Flash (ragionamento/testo) ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")  # opzionale, tenuto solo per redactor log
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -43,15 +42,19 @@ PENSA_LIVELLO = "medium"              # low, medium, high, xhigh
 PENSA_MAX_GIORNO = 20                 # chiamate a Hydrogen al giorno (fallback gratuito)
 PENSA_DEEPSEEK_MAX_GIORNO = 40        # chiamate giornaliere a DeepSeek col ragionamento
 
-MAX_HISTORY_TURNS = 6                 # quanti turni di conversazione tenere in memoria
 # Tetto d'attesa per chiamata: un assistente vocale non puo' stare zitto 30s.
 REQUEST_TIMEOUT = 20
 
 # --- Audio: VAD (locale) ---
 SAMPLE_RATE = 16000
-VAD_SILENCE_DURATION = 0.30               # silenzio che chiude la frase: piu' basso = risposta prima, ma rischio di tagliare le pause
+# Silenzio che chiude la frase. Con 0,30 una pausa di 0,4 s tagliava la frase a meta'
+# (prove del 4/12): ora le frasi lunghe tollerano 0,6 s, le risposte brevi chiudono a 0,35.
+VAD_SILENCE_DURATION = 0.60               # dopo almeno VAD_SHORT_UTTERANCE_SECONDS di parlato
+VAD_SILENCE_SHORT = 0.35                  # risposte brevi ("si'", "no", "basta")
+VAD_SHORT_UTTERANCE_SECONDS = 0.8
 VAD_CONFIDENCE_THRESHOLD = 0.5
-RECORD_MAX_WAIT_SECONDS = 12          # tetto massimo alla durata di una registrazione
+RECORD_MAX_WAIT_SECONDS = 12          # attesa massima dell'inizio del parlato
+RECORD_MAX_SPEECH_SECONDS = 180       # tetto al parlato continuo (TV accesa, rumore): un dettato di 84 s passa
 
 # --- Audio: Edge TTS (voci neural it-IT) + DSP voce sintetica ---
 # Voce stile PDA di Subnautica: Isabella appena abbassata (~211 Hz; la PDA sta a
@@ -86,6 +89,8 @@ LEGGI_PAGINA_MAX_CHARS = 12000        # una pagina intera: ~3.000 token, spiccio
 SLOW_TOOLS = {"search_web", "leggi_pagina", "wolfram_alpha", "python", "pc"}  # segnalati come "in corso" in UI
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
+# Valori da oscurare nei log e da non lasciar uscire in contesto tainted.
+SECRETS = tuple(v for v in (GROQ_API_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY, TAVILY_API_KEY, WOLFRAM_APP_ID) if v)
 
 # Memoria a lungo termine: fatti su Giacomo, iniettati nel system prompt.
 # Ogni fatto costa token a ogni richiesta (~15): 80 fatti ~ 1.200 token.
@@ -102,7 +107,6 @@ PROMEMORIA_POLL_SECONDS = 10          # ogni quanto controllare se un processo e
 PC_VOLUME_STEP = 5                    # pressioni del tasto volume per comando (~2% l'una)
 
 # Vision per il tool 'pc' (schermo): usa DeepSeek 4.1 Flash (~0,8 s).
-VISION_PROVIDER = "deepseek"
 VISION_MODEL = DEEPSEEK_MODEL
 VISION_MAX_WIDTH = 1280               # screenshot ridimensionato: meno token, meno latenza
 
@@ -118,7 +122,6 @@ APP_ALIASES = {                       # nomi parlati -> eseguibile, per il tool 
 # Sandbox libera; fuori (solo sotto la cartella utente) aprire/scrivere/spostare
 # chiede conferma, ed eliminare sposta in DA_ELIMINARE_DIR ("" = Desktop\DA ELIMINARE).
 DA_ELIMINARE_DIR = ""
-CONFERMA_VALIDA_SECONDI = 120         # un'operazione in attesa scade dopo questo tempo
 PYTHON_TIMEOUT = 60                   # secondi massimi per uno script
 PYTHON_VERSIONE = "3.12"              # gli script girano in un ambiente temporaneo di uv
 PYTHON_LIBRERIE_BASE = ["numpy", "matplotlib"]
@@ -131,8 +134,8 @@ CONVERSAZIONE_SILENZIO = 60
 
 UI_COLOR_IDLE = "#333333"
 UI_COLOR_LISTEN = "#00FF00"
-UI_COLOR_THINK = "#FFFF00"
 UI_COLOR_SPEAK = "#0088FF"
+UI_COLOR_THINK = "#FFAA00"
 UI_COLOR_ERROR = "#FF0000"
 UI_SIZE = 40                          # lato della finestra del pallino, in pixel
 UI_PULSE_GAIN = 8.0                   # quanto il pallino si gonfia col volume (regola a occhio)
@@ -146,13 +149,9 @@ NOTIFICATIONS_POLL_SECONDS = 3.0      # polling fallback notifiche Windows (se w
 NOTIFICATIONS_WHITELIST = []
 # Cartelle osservate per file completati; [] = disattivo di default. Esempio: ["Download"]
 WATCHED_DIRS = []
-PROACTIVE_COOLDOWN_SECONDS = 1800     # 30 min tra annunci informativi / gatekeeper
+PROACTIVE_COOLDOWN_SECONDS = 1800     # 30 min tra annunci informativi
 PROACTIVE_DEFER_TTL_SECONDS = 7200    # TTL max (2 ore) per annunci differiti durante DND
 DND_RELEASE_STABLE_SECONDS = 3.0      # secondi di DND libero prima di rilasciare la coda differita
-GATEKEEPER_ENABLED = False            # Gatekeeper NO_OP spento di default in Fase 1
-GATEKEEPER_MAX_PER_DAY = 12           # tetto giornaliero chiamate Gatekeeper
-GATEKEEPER_MIN_INTERVAL_SECONDS = 600 # minimo 10 min tra valutazioni Gatekeeper
-GATEKEEPER_FILE = os.path.join(DATA_DIR, "gatekeeper.json")
 
 # --- UNO 3.0: Voce Continua, AEC, Wake-Word, Barge-In e Streaming Live (Fase 2) ---
 AEC_ENABLED = True
@@ -160,13 +159,14 @@ AEC_DELAY_OFFSET_MS = 0
 WAKEWORD_ENABLED = True
 WAKEWORD_MODELS_DIR = os.path.join(BASE_DIR, "audio", "models")
 WAKEWORD_MODEL_PATH = os.path.join(WAKEWORD_MODELS_DIR, "hey_jarvis_v0.1.onnx")
-WAKEWORD_THRESHOLD = 0.5
+# 0,5 ignorava quasi sempre "Hey Jarvis" detto all'italiana; 0,35 recupera poco (prove del 5/12:
+# 5 su 20 con voci italiane, 0 falsi su 48 frasi). Il rimedio vero e' un modello addestrato sulla pronuncia italiana.
+WAKEWORD_THRESHOLD = 0.35
 WAKEWORD_COOLDOWN_SECONDS = 2.0
 BARGE_IN_ENABLED = True
 BARGE_IN_VAD_THRESHOLD = 0.75
 BARGE_IN_MIN_FRAMES = 4
 BARGE_IN_PREBUFFER_MS = 300
-LIVE_STREAMING_AUDIO = True
 
 # --- UNO 3.0: Sicurezza, WYHIWR, Shell 3-Tier, Reader, Worker (Fase 3) ---
 CONFERMA_WYHIWR_TTL = 60
@@ -174,13 +174,26 @@ TAINT_MAX_OUTBOUND = 2
 TAINT_MAX_QUERY_CHARS = 200
 SHELL_ALLOW_FILE = os.path.join(DATA_DIR, "shell_allow.json")
 SHELL_TIMEOUT = 120
-SHELL_BASE_ALLOW = {"git": {"add", "commit", "pull"}, "uv": None, "ffmpeg": None}
+# uv e ffmpeg non sono liberi: "uv run" esegue codice qualsiasi, ffmpeg sovrascrive file e invia dati in rete.
+SHELL_BASE_ALLOW = {"git": {"add", "commit", "pull"}}
 READER_MODEL = DEEPSEEK_MODEL
 READER_MIN_CHARS = 800
 WORKER_MAX_CONCURRENT = 2
 WORKER_MAX_PER_DAY = 50
 WORKER_FAST_WAIT_SECONDS = 2.0
 LIVE_CUSTOM_VOCABULARY: list[str] = []
+
+# --- UNO 3.0: UI Automation e Browser CDP Isolato (Fase 4) ---
+UI_COM_TIMEOUT_SECONDS = 5.0
+UI_MAX_NODES = 60
+UI_MAX_DEPTH = 6
+UI_WRITE_ALLOWLIST = ["notepad", "calc", "calculatorapp", "mspaint", "winword", "excel"]
+BROWSER_CDP_PROFILE_DIR = os.path.join(DATA_DIR, "browser_cdp_profile")
+BROWSER_IDLE_CLOSE_SECONDS = 900
+BROWSER_READ_MAX_CHARS = 8000
+BROWSER_MAX_NODES = 80
+BROWSER_URL_MAX_CHARS = 1000
+BROWSER_EXECUTABLE = ""
 
 # --- System prompt ---
 # In inglese: a parita' di contenuto costa meno token dell'italiano (va rimandato a

@@ -7,23 +7,11 @@ from logging.handlers import RotatingFileHandler
 from . import config
 from .core.security import redact_text
 
-_SECRETS = tuple(
-    v for v in (
-        config.GROQ_API_KEY,
-        config.DEEPSEEK_API_KEY,
-        config.GEMINI_API_KEY,
-        config.TAVILY_API_KEY,
-        config.WOLFRAM_APP_ID,
-    )
-    if isinstance(v, str) and v
-)
-
-
 class _RedactingFormatter(logging.Formatter):
     """Formatter che oscura chiavi API, token e percorsi sensibili in ogni riga di log."""
 
     def format(self, record):
-        return redact_text(super().format(record), _SECRETS)
+        return redact_text(super().format(record), config.SECRETS)
 
 
 def _handler(path, fmt):

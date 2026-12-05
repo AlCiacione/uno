@@ -103,8 +103,13 @@ def test_python_runner_blocks_env_and_network(tmp_path, monkeypatch):
     monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
     env_norm = str(env_file).replace("\\", "/")
     assert fp.python(f"print(open('{env_norm}').read())").startswith("Vietato:")
-    assert fp.python("import socket; socket.create_connection(('1.1.1.1', 80), timeout=1)").startswith("Vietato:")
-    assert fp.python("import urllib.request; urllib.request.urlopen('https://example.com')").startswith("Vietato:")
+    # Moduli fuori dal sottoinsieme libero: prima la conferma, poi la rete resta vietata dal runner.
+    for codice in ("import socket; socket.create_connection(('1.1.1.1', 80), timeout=1)",
+                   "import urllib.request; urllib.request.urlopen('https://example.com')"):
+        assert fp.python(codice).startswith("IN ATTESA DI CONFERMA")
+        state.turno_utente += 1
+        state.testo_utente = "sì"
+        assert fp.conferma().startswith("Vietato:")
 
 
 def test_taint_blocks_learning_open_url_and_sandbox_write(tmp_path, monkeypatch):
@@ -115,9 +120,9 @@ def test_taint_blocks_learning_open_url_and_sandbox_write(tmp_path, monkeypatch)
     ap.registra_turno("messaggio lungo con dati esterni", "risposta", tainted=True)
     assert not ap._turni and ap._timer is None
 
-    res_url = dispatcher.esegui_tool(
+    res_url = dispatcher.esegui_tool_strutturato(
         {"function": {"name": "open_url", "arguments": '{"url": "https://example.com"}'}}
-    )
+    )["result"]
     assert res_url.startswith("IN ATTESA DI CONFERMA"), res_url
 
     monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(tmp_path))

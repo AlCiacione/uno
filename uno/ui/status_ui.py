@@ -15,7 +15,7 @@ _TTS_SCALE = 0.4          # la voce TTS ha RMS ~2-3x il microfono: stesso gain, 
 class StatusUI:
     """Pallino in alto a destra: colore = stato di Uno, raggio = volume."""
 
-    def __init__(self, on_quit=None):
+    def __init__(self, on_quit):
         s = config.UI_SIZE
         self._on_quit = on_quit
         self._quit_requested = threading.Event()
@@ -61,16 +61,12 @@ class StatusUI:
 
     def _quit(self):
         """Voce di menu 'Esci'."""
-        if self._on_quit is not None:
-            try:
-                self._on_quit()
-            except Exception:
-                pass
-            # Watchdog di emergenza se un thread non si chiude entro 3s.
-            threading.Timer(3.0, os._exit, [0]).start()
-            return
-        self.root.destroy()
-        os._exit(0)  # fallback legacy senza orchestratore
+        try:
+            self._on_quit()
+        except Exception:
+            pass
+        # Watchdog di emergenza se un thread non si chiude entro 3s.
+        threading.Timer(3.0, os._exit, [0]).start()
 
     def _close_wyhiwr_popup(self):
         if self._wyhiwr_win is not None:
@@ -98,6 +94,7 @@ class StatusUI:
         sha_hash = payload.get("sha256_hash", "")
         summary = payload.get("literal_summary", "")
         tainted = bool(payload.get("tainted_warning"))
+        ui_only = bool(payload.get("ui_only"))
         sources = payload.get("taint_sources") or []
         allow_bin = payload.get("allow_always_binary")
         ttl = float(payload.get("ttl") or config.CONFERMA_WYHIWR_TTL)
@@ -118,15 +115,49 @@ class StatusUI:
                 pady=2,
             ).pack(fill="x", pady=(0, 6))
 
-        tk.Label(
-            frame,
-            text=f"Confermi: {summary}",
-            bg="#1E1E24",
-            fg="#F5F5F5",
-            font=("Segoe UI", 9),
-            wraplength=310,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 4))
+        if ui_only:
+            tk.Label(
+                frame,
+                text="CONFERMA SOLO VIA CLICK (no voce)",
+                bg="#E65100",
+                fg="#FFFFFF",
+                font=("Segoe UI", 8, "bold"),
+                padx=6,
+                pady=2,
+            ).pack(fill="x", pady=(0, 6))
+
+        full_text = f"Confermi: {summary}"
+        if len(full_text) > 220 or "\n" in full_text:
+            text_frame = tk.Frame(frame, bg="#1E1E24")
+            text_frame.pack(fill="both", expand=True, pady=(0, 4))
+            lines = min(10, max(4, full_text.count("\n") + len(full_text) // 44 + 1))
+            txt = tk.Text(
+                text_frame,
+                width=46,
+                height=lines,
+                wrap="word",
+                bg="#15151A",
+                fg="#F5F5F5",
+                font=("Segoe UI", 9),
+                relief="flat",
+                borderwidth=0,
+            )
+            sb = tk.Scrollbar(text_frame, orient="vertical", command=txt.yview)
+            txt.configure(yscrollcommand=sb.set)
+            txt.insert("1.0", full_text)
+            txt.configure(state="disabled")
+            txt.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+        else:
+            tk.Label(
+                frame,
+                text=full_text,
+                bg="#1E1E24",
+                fg="#F5F5F5",
+                font=("Segoe UI", 9),
+                wraplength=310,
+                justify="left",
+            ).pack(anchor="w", pady=(0, 4))
 
         cd_lbl = tk.Label(
             frame,

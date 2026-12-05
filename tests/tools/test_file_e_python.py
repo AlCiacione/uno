@@ -133,18 +133,22 @@ def test_python_librerie_requires_single_confirmation_even_when_tainted(tmp_path
     sandbox.mkdir()
     monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
 
-    # Untainted: chiede conferma nominando la libreria.
+    # Untainted: chiede conferma nominando la libreria nel riassunto WYHIWR.
+    from uno.core import security
     state.turno_tainted = False
     res = fp.python("print(1)", librerie=["scipy"])
-    assert res.startswith("IN ATTESA DI CONFERMA") and "scipy" in res
+    assert res.startswith("IN ATTESA DI CONFERMA")
+    assert "scipy" in security.get_pending_action().literal_summary
 
     # Tainted via dispatcher: una sola conferma, non doppia.
+    security.clear_pending_actions()
     monkeypatch.setattr(fp, "_esegui_python", lambda _c, _cons, libs=(): f"eseguito:{libs}")
     state.turno_tainted = True
     res2 = dispatcher.esegui_tool_strutturato(
         {"function": {"name": "python", "arguments": '{"codice": "print(1)", "librerie": ["scipy"]}'}}
     )["result"]
-    assert res2.startswith("IN ATTESA DI CONFERMA") and "scipy" in res2
+    assert res2.startswith("IN ATTESA DI CONFERMA")
+    assert "scipy" in security.get_pending_action().literal_summary
     _risponde("sì")
     assert fp.conferma() == "eseguito:['scipy']"
 

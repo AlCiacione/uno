@@ -3,6 +3,7 @@ da altri processi e anomalie risorse sostenute."""
 import asyncio
 import ctypes
 from ctypes import wintypes
+import functools
 import os
 import shutil
 import sys
@@ -87,13 +88,22 @@ def _is_foreground_fullscreen() -> bool:
     return is_fs
 
 
+@functools.lru_cache(maxsize=1)
+def _self_exe_paths() -> set[str]:
+    paths = [sys.executable, os.path.realpath(sys.executable)]
+    try:
+        paths.append(psutil.Process().exe())
+    except (psutil.Error, OSError):
+        pass
+    return {os.path.normcase(p) for p in paths if p}
+
+
 def _is_self_mic_entry(subkey_name: str) -> bool:
     norm_entry = os.path.normcase(subkey_name.replace("#", os.sep))
-    self_exe = os.path.normcase(os.path.realpath(sys.executable))
-    if norm_entry == self_exe:
+    if norm_entry in _self_exe_paths():
         return True
-    base_dir = os.path.normcase(os.path.realpath(config.BASE_DIR))
-    return base_dir in norm_entry
+    repo_root = os.path.normcase(os.path.dirname(os.path.realpath(config.BASE_DIR)))
+    return repo_root in norm_entry
 
 
 def _check_mic_key(root_key, sub_path: str) -> bool:

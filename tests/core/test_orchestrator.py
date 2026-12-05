@@ -67,11 +67,11 @@ def test_policy_cooldown_blocks_info_not_urgent():
 def test_policy_deferred_dedup_stability_and_ttl():
     free_pc = state.PCState()
     pol = PolicyEngine(cooldown_seconds=0, defer_ttl_seconds=5.0, release_stable_seconds=0.5)
-    pol.defer(Event(Priority.PROACTIVE_URGENT, "proactive_notice", {"text": "Primo", "key": "k1"}), now=100.0)
-    pol.defer(Event(Priority.PROACTIVE_URGENT, "proactive_notice", {"text": "Aggiornato", "key": "k1"}), now=101.0)
+    pol.defer(Event(Priority.PROACTIVE_INFO, "proactive_notice", {"text": "Primo", "key": "k1"}), now=100.0)
+    pol.defer(Event(Priority.PROACTIVE_INFO, "proactive_notice", {"text": "Aggiornato", "key": "k1"}), now=101.0)
     assert pol.deferred_count() == 1
 
-    # Ancora in fullscreen -> non rilascia.
+    # Ancora in fullscreen -> non rilascia info.
     assert pol.check_deferred_ready(
         now=102.0, pc_state=state.PCState(is_fullscreen=True), phase=state.AgentPhase.IDLE, muted=False
     ) is None
@@ -128,9 +128,9 @@ def test_orchestrator_defers_in_fullscreen_then_speaks_and_shuts_down():
     orch.start()
     try:
         orch.bus.emit_threadsafe(
-            Priority.PROACTIVE_URGENT,
+            Priority.PROACTIVE_INFO,
             "proactive_notice",
-            {"text": "Timer scaduto", "key": "timer1"},
+            {"text": "Download completato", "key": "dl1"},
             source="test",
         )
         time.sleep(0.15)
@@ -138,7 +138,7 @@ def test_orchestrator_defers_in_fullscreen_then_speaks_and_shuts_down():
 
         state.pc_state = state.PCState(is_fullscreen=False)
         assert spoken_ev.wait(timeout=2.0)
-        assert spoken == ["Timer scaduto"]
+        assert spoken == ["Download completato"]
     finally:
         orch.stop()
         orch.join(timeout=2.0)
@@ -153,7 +153,7 @@ def test_default_proactive_speak_clears_stop_event(monkeypatch):
 
     said = []
     monkeypatch.setattr(earcon, "play", lambda _name: None)
-    monkeypatch.setattr(tts, "say", lambda txt: said.append(txt))
+    monkeypatch.setattr(tts, "say", lambda txt, done=None, timeout=None: (said.append(txt), done.set() if done else None))
 
     state.stop_event.set()
     _default_proactive_speak("Timer scaduto")

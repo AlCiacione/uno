@@ -44,15 +44,14 @@ def _chiedi(cosa, esegui, tool_name="file", args=None, allow_always_binary=None,
             f"Bloccato: c'e' gia' una conferma aperta ({e}). "
             "Aspetta la risposta di Giacomo prima di chiederne un'altra."
         )
-    v_sum = voice_summary or cosa
     if ui_only:
         return (
-            f"IN ATTESA DI CONFERMA: di' a Giacomo, in una frase, di cliccare Conferma sul popup per: {v_sum}. "
-            "Non chiamare 'conferma' a voce."
+            "IN ATTESA DI CONFERMA: di' soltanto 'ti ho aperto la conferma sul popup'. "
+            "Non ripetere il comando e non chiamare 'conferma' a voce."
         )
     return (
-        f"IN ATTESA DI CONFERMA: chiedi a Giacomo, in una frase, se conferma: {v_sum}. "
-        "Se risponde di si', chiama 'conferma'."
+        "IN ATTESA DI CONFERMA: di' soltanto 'ti leggo la richiesta'. "
+        "Non ripetere il comando: lo legge il sistema. Se risponde di si', chiama 'conferma'."
     )
 
 

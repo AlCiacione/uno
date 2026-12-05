@@ -585,12 +585,19 @@ def prepara():
     asyncio.run_coroutine_threadsafe(_p(), _loop)
 
 
+async def _chiudi_sicuro(dimentica=False):
+    global _turno_lock
+    _turno_lock = _turno_lock or asyncio.Lock()
+    async with _turno_lock:
+        await _chiudi(dimentica=dimentica)
+
+
 def chiudi(timeout=2.0):
     """Chiude la sessione Live aperta (thread-safe, per idle timeout o shutdown)."""
     if _sessione is None and _apertura is None:
         return
     try:
-        fut = asyncio.run_coroutine_threadsafe(_chiudi(), _loop)
+        fut = asyncio.run_coroutine_threadsafe(_chiudi_sicuro(), _loop)
         fut.result(timeout=timeout)
     except Exception:
         pass
@@ -602,7 +609,7 @@ def azzera(timeout=2.0):
     Con il solo handle la sessione ripresa ricordava tutto (anche i dati esterni letti)."""
     global _resume_handle
     try:
-        asyncio.run_coroutine_threadsafe(_chiudi(dimentica=True), _loop).result(timeout=timeout)
+        asyncio.run_coroutine_threadsafe(_chiudi_sicuro(dimentica=True), _loop).result(timeout=timeout)
     except Exception:
         _resume_handle = None
     history.clear()

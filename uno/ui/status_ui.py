@@ -66,8 +66,8 @@ class StatusUI:
             self._on_quit()
         except Exception:
             pass
-        # Watchdog di emergenza se un thread non si chiude entro 3s.
-        threading.Timer(3.0, os._exit, [0]).start()
+        # Watchdog di emergenza se un thread non si chiude entro 8s.
+        threading.Timer(8.0, os._exit, [0]).start()
 
     def _close_wyhiwr_popup(self):
         if self._wyhiwr_win is not None:

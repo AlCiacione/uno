@@ -182,7 +182,7 @@ def test_orchestrator_wakeword_prewarm_and_barge_in():
     started = threading.Event()
     barge_done = threading.Event()
 
-    def fake_cycle(bip=True, prebuffer=None, attivo=None):
+    def fake_cycle(bip=True, prebuffer=None, attivo=None, **_kw):
         cycles.append((bip, None if prebuffer is None else len(prebuffer)))
         started.set()
         if prebuffer is not None:

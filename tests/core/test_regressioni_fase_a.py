@@ -8,12 +8,15 @@ import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from uno import config
 from uno.agent.worker import worker
+from uno.audio import earcon, tts, vad
 from uno.core import events, orchestrator, security, state
-from uno.core.events import EventBus, Priority
+from uno.core.events import Event, EventBus, Priority
+from uno.core.policy import Consegna, PolicyEngine
 from uno.llm import live
 from uno.tools import dispatcher, file_e_python as fp, shell, tools
 
@@ -354,3 +357,334 @@ def test_d25_cattura_schermo_uses_create_no_window(monkeypatch):
     data = tools._cattura_schermo()
     assert data == b"jpeg"
     assert seen_flags == [getattr(tools.subprocess, "CREATE_NO_WINDOW", 0)]
+
+
+# ---------------------------------------------------------------------------
+# D30: F8 non bloccato da azione WYHIWR lenta; reset_session serializzato
+# ---------------------------------------------------------------------------
+def test_d30_f8_not_blocked_during_slow_wyhiwr_and_reset_serialized(monkeypatch):
+    monkeypatch.setattr(live, "sessione_attiva", lambda: False)
+    monkeypatch.setattr(live, "disponibile", lambda: True)
+    monkeypatch.setattr(live, "azzera", lambda: None)
+    monkeypatch.setattr("uno.core.orchestrator.run_interaction_cycle", lambda *_a, **_kw: (time.sleep(0.05), False)[1])
+
+    action_started = threading.Event()
+    release_action = threading.Event()
+    hotkey_handled = threading.Event()
+
+    def slow_action():
+        action_started.set()
+        release_action.wait(timeout=3.0)
+        return "fatto lento"
+
+    orch = orchestrator.Orchestrator(watchers=[], speak_fn=lambda _t: None, maintenance_interval=0.05)
+    orig_toggle = orch._handle_hotkey_toggle
+
+    def tracked_toggle():
+        orig_toggle()
+        hotkey_handled.set()
+
+    monkeypatch.setattr(orch, "_handle_hotkey_toggle", tracked_toggle)
+    orch.start()
+    try:
+        act = security.register_pending_action("open_app", {"app": "x"}, "aprire x", slow_action)
+        orch.bus.emit_threadsafe(
+            Priority.USER_VOICE,
+            "wyhiwr_decision",
+            {"decision": "confirm", "action_id": act.action_id, "sha256_hash": act.sha256_hash},
+            source="ui",
+        )
+        assert action_started.wait(timeout=1.5)
+        t0 = time.monotonic()
+        orch.bus.emit_threadsafe(Priority.USER_VOICE, "hotkey_toggle", source="hotkey")
+        assert hotkey_handled.wait(timeout=0.3)
+        assert (time.monotonic() - t0) < 0.3
+
+        # Reset durante azione lenta: _azione_lock impedisce re-taint sulla sessione resettata
+        state.mark_tainted("web")
+        orch.bus.emit_threadsafe(Priority.SYSTEM, "reset_session", source="ui")
+        release_action.set()
+        deadline = time.monotonic() + 2.0
+        while state.turno_tainted and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.05)
+        assert state.turno_tainted is False
+    finally:
+        release_action.set()
+        orch.stop()
+        orch.join(timeout=2.0)
+
+
+# ---------------------------------------------------------------------------
+# D13: lettura letterale in coda _letture durante conversazione, skip se risolta
+# ---------------------------------------------------------------------------
+def test_d13_wyhiwr_readout_queued_in_conversation_and_skips_resolved(monkeypatch):
+    spoken = []
+    orch = orchestrator.Orchestrator(watchers=[], speak_fn=spoken.append, maintenance_interval=0.05)
+    orch._conversazione.set()
+
+    act = security.register_pending_action("open_url", {"url": "https://a.it"}, "aprire a.it", lambda: "ok")
+    asyncio.run(orch._handle_wyhiwr_request(Event(
+        Priority.USER_VOICE, "wyhiwr_request",
+        {"action_id": act.action_id, "literal_summary": act.literal_summary, "ui_only": False},
+    )))
+    assert spoken == []
+    assert not orch._letture.empty()
+    assert orch._drain_letture(lambda: True) is True
+    assert spoken == ["Confermi di aprire a.it?"]
+
+    # Conferma ui_only usa frase da popup, ma se gia' risolta viene saltata
+    spoken.clear()
+    security.clear_pending_actions()
+    act2 = security.register_pending_action("file", {"azione": "scrivi"}, "scrivere testo lungo", lambda: "ok", ui_only=True)
+    asyncio.run(orch._handle_wyhiwr_request(Event(
+        Priority.USER_VOICE, "wyhiwr_request",
+        {"action_id": act2.action_id, "literal_summary": act2.literal_summary, "ui_only": True},
+    )))
+    security.clear_pending_actions()  # gia' risolta/scaduta
+    assert orch._drain_letture(lambda: True) is False
+    assert spoken == []
+
+    # Con azione attiva ui_only=True legge la dicitura popup
+    act3 = security.register_pending_action("file", {"azione": "scrivi"}, "scrivere testo lungo", lambda: "ok", ui_only=True)
+    asyncio.run(orch._handle_wyhiwr_request(Event(
+        Priority.USER_VOICE, "wyhiwr_request",
+        {"action_id": act3.action_id, "literal_summary": act3.literal_summary, "ui_only": True},
+    )))
+    assert orch._drain_letture(lambda: True) is True
+    assert spoken == ["Conferma sul popup: scrivere testo lungo"]
+
+
+# ---------------------------------------------------------------------------
+# D20 / D21: annunci proattivi restano in SPEAKING e F8 li interrompe
+# ---------------------------------------------------------------------------
+def test_d20_d21_proactive_speak_stays_speaking_and_f8_interrupts(monkeypatch):
+    phases_during_tts = []
+    monkeypatch.setattr(earcon, "play", lambda _n: None)
+    monkeypatch.setattr(tts, "wait_idle", lambda timeout=0.5: True)
+    monkeypatch.setattr(tts, "drain_pending", lambda: None)
+
+    def fake_say(_txt, done=None, timeout=None):
+        def _finish():
+            time.sleep(0.15)
+            phases_during_tts.append(state.phase)
+            if done:
+                done.set()
+        threading.Thread(target=_finish, daemon=True).start()
+
+    monkeypatch.setattr(tts, "say", fake_say)
+    orchestrator._default_proactive_speak("Promemoria importante")
+    assert phases_during_tts == [state.AgentPhase.SPEAKING]
+    assert state.phase == state.AgentPhase.IDLE
+
+    # F8 fuori conversazione durante annuncio SPEAKING imposta stop_event
+    orch = orchestrator.Orchestrator(watchers=[])
+    monkeypatch.setattr(orch, "_start_conversa", lambda: None)
+    state.phase = state.AgentPhase.SPEAKING
+    state.stop_event.clear()
+    orch._handle_hotkey_toggle()
+    assert state.stop_event.is_set()
+    state.phase = state.AgentPhase.IDLE
+
+
+# ---------------------------------------------------------------------------
+# D16: Consegna, urgenti mai persi, WORKER_RESULT vs fullscreen, no cooldown leak
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("prio", "fs", "mic", "muted", "conv", "expected"),
+    [
+        (Priority.PROACTIVE_URGENT, True, False, False, False, Consegna.VOCE),
+        (Priority.PROACTIVE_URGENT, False, True, False, False, Consegna.SUONO_E_CODA),
+        (Priority.PROACTIVE_URGENT, False, False, True, False, Consegna.CODA),
+        (Priority.PROACTIVE_URGENT, False, False, False, True, Consegna.IN_CONVERSAZIONE),
+        (Priority.WORKER_RESULT, True, False, False, False, Consegna.CODA),
+        (Priority.WORKER_RESULT, False, False, False, False, Consegna.VOCE),
+        (Priority.PROACTIVE_INFO, True, False, False, False, Consegna.CODA),
+        (Priority.PROACTIVE_INFO, False, False, False, False, Consegna.VOCE),
+    ],
+)
+def test_d16_come_consegnare_matrix(prio, fs, mic, muted, conv, expected):
+    pol = PolicyEngine(cooldown_seconds=1800, defer_ttl_seconds=100, release_stable_seconds=0.1)
+    pc = state.PCState(is_fullscreen=fs, mic_in_use_by_others=mic)
+    assert pol.come_consegnare(prio, pc_state=pc, phase=state.AgentPhase.IDLE, muted=muted, conversazione=conv, now=1000.0) == expected
+
+
+def test_d16_urgent_never_expires_not_lost_on_lock_and_no_info_cooldown():
+    pol = PolicyEngine(cooldown_seconds=1800, defer_ttl_seconds=60.0, release_stable_seconds=0.1)
+    pol.defer(Event(Priority.PROACTIVE_URGENT, "proactive_notice", {"text": "Chiama Marco", "key": "u1"}), now=0.0)
+    # Dopo 4 ore (14400s) l'urgente c'e' ancora, anche in fullscreen
+    fs_pc = state.PCState(is_fullscreen=True)
+    assert pol.peek_deferred_ready(now=14400.0, pc_state=fs_pc, phase=state.AgentPhase.IDLE, muted=False) is None
+    res = pol.peek_deferred_ready(now=14400.2, pc_state=fs_pc, phase=state.AgentPhase.IDLE, muted=False)
+    assert res is not None and res[1] == "Chiama Marco" and res[2] == Priority.PROACTIVE_URGENT
+    # Se _try_speak_proactive fallisse (lock occupato), non viene rimosso finche' non si chiama commit_deferred
+    assert pol.deferred_count() == 1
+    pol.commit_deferred(res[0], record=True, now=14400.2)
+    assert pol.deferred_count() == 0
+    # L'urgente non deve attivare il cooldown degli informativi
+    assert pol.come_consegnare(Priority.PROACTIVE_INFO, pc_state=state.PCState(), phase=state.AgentPhase.IDLE, muted=False, now=14401.0) == Consegna.VOCE
+
+
+def test_d16_suono_e_coda_plays_earcon_once(monkeypatch):
+    played = []
+    monkeypatch.setattr(earcon, "play", played.append)
+    state.pc_state = state.PCState(mic_in_use_by_others=True)
+    state.phase = state.AgentPhase.IDLE
+    state.muted = False
+    orch = orchestrator.Orchestrator(watchers=[])
+    asyncio.run(orch._handle_proactive(Event(Priority.PROACTIVE_URGENT, "proactive_notice", {"text": "Timer", "key": "t1"})))
+    assert played == ["promemoria"]
+    assert orch.policy.deferred_count() == 1
+    assert orch.policy._deferred["t1"].suonato is True
+    # Il tick di maintenance in chiamata non ripete l'earcon ne' rilascia
+    assert orch.policy.peek_deferred_ready() is None
+    assert played == ["promemoria"]
+
+
+# ---------------------------------------------------------------------------
+# A2bis: avviso urgente interrompe ascolto silenzioso e F8 fa re-defer
+# ---------------------------------------------------------------------------
+def test_a2bis_interrompi_silenzio_e_redefer_su_f8(monkeypatch):
+    monkeypatch.setattr(vad, "_vad_reset", lambda: None)
+    monkeypatch.setattr(vad, "_vad_score", lambda _c: 0.0)
+
+    ev = threading.Event()
+    threading.Timer(0.08, ev.set).start()
+    t0 = time.monotonic()
+    spoke = vad.stream_utterance_with_vad(
+        on_chunk=lambda _c: None,
+        max_wait_seconds=5.0,
+        interrompi=ev.is_set,
+    )
+    assert spoke is False
+    assert (time.monotonic() - t0) < 0.6
+
+    # Se F8 chiude la conversazione mentre un urgente e' in _letture, torna in policy.defer
+    orch = orchestrator.Orchestrator(watchers=[])
+    orch._conversazione.set()
+    orch._accoda_lettura("urgente", None, "Timer scaduto")
+
+    def fake_cycle(*_a, **_kw):
+        orch._conversazione.clear()  # simula F8 durante il ciclo
+        return False
+
+    monkeypatch.setattr("uno.core.orchestrator.run_interaction_cycle", fake_cycle)
+    monkeypatch.setattr(live, "disponibile", lambda: True)
+    # Rimuoviamo la lettura prima del ciclo iniziale simulando arrivo durante il ciclo:
+    orch._letture.get_nowait()
+
+    def fake_cycle_with_late_urgent(*_a, **_kw):
+        orch._accoda_lettura("urgente", None, "Timer urgente durante ciclo")
+        orch._conversazione.clear()
+        return False
+
+    monkeypatch.setattr("uno.core.orchestrator.run_interaction_cycle", fake_cycle_with_late_urgent)
+    orch._conversa_loop(gen=orch._generazione)
+    assert orch.policy.deferred_count() == 1
+
+
+# ---------------------------------------------------------------------------
+# D19: wakeword arma _barge_coda e non forza is_speaking su silenzio
+# ---------------------------------------------------------------------------
+def test_d19_wakeword_coda_through_vad(monkeypatch):
+    monkeypatch.setattr(vad, "_vad_reset", lambda: None)
+    monkeypatch.setattr(vad, "_vad_score", lambda _c: 0.0)  # silenzio
+    monkeypatch.setattr(vad, "aec", SimpleNamespace(process_capture_16k=lambda x, adc_time=None: x))
+    monkeypatch.setattr(config, "WAKEWORD_ENABLED", True)
+    fake_det = SimpleNamespace(available=True, detect=lambda _f: True)
+    monkeypatch.setattr(vad, "get_wakeword_detector", lambda: fake_det)
+
+    emitted = []
+    monkeypatch.setattr(state, "event_bus", SimpleNamespace(
+        emit_threadsafe=lambda p, k, payload=None, source="": emitted.append((k, payload))
+    ))
+    state.phase = state.AgentPhase.IDLE
+    vad.process_input_frame(np.zeros(160, dtype=np.int16))
+    assert emitted and emitted[0][0] == "wakeword_triggered" and emitted[0][1]["da_wakeword"] is True
+
+    # Aggiunge 4 frame post-trigger nella coda (= 640 campioni -> 1 blocco Silero da 512)
+    fake_det.detect = lambda _f: False
+    for _ in range(4):
+        vad.process_input_frame(np.ones(160, dtype=np.int16) * 200)
+
+    sent_chunks = []
+    # Con silenzio su VAD, la coda non forza is_speaking=True e non invia chunk vuoti
+    spoke = vad.stream_utterance_with_vad(
+        on_chunk=sent_chunks.append,
+        max_wait_seconds=0.05,
+        da_wakeword=True,
+    )
+    assert spoke is False
+    assert sent_chunks == []
+
+    # Con parlato nella coda + silenzio finale in queue, i chunk vengono inviati senza perdere l'inizio
+    with vad._coda_lock:
+        vad._barge_coda = [np.ones(160, dtype=np.int16) * 500 for _ in range(4)]
+    for _ in range(20):
+        state.audio_queue.put(np.zeros(512, dtype=np.float32))
+    monkeypatch.setattr(vad, "_vad_score", lambda _c: 0.9 if len(sent_chunks) == 0 else 0.0)
+    spoke2 = vad.stream_utterance_with_vad(
+        on_chunk=sent_chunks.append,
+        silence_duration=0.05,
+        max_wait_seconds=0.2,
+        max_speech_seconds=1.0,
+        da_wakeword=True,
+    )
+    assert spoke2 is True
+    assert len(sent_chunks) >= 1
+
+
+# ---------------------------------------------------------------------------
+# D24: apprendimento.flush_sincrono e' il primo shutdown hook
+# ---------------------------------------------------------------------------
+def test_d24_flush_sincrono_first_shutdown_hook(monkeypatch):
+    from uno import main as main_mod
+    from uno.llm import apprendimento
+
+    recorded_hooks = []
+
+    class FakeOrch:
+        def __init__(self):
+            self.bus = SimpleNamespace(emit_threadsafe=lambda *_a, **_kw: None)
+        def start(self):
+            pass
+        def stop(self):
+            pass
+        def add_shutdown_hook(self, fn):
+            recorded_hooks.append(fn)
+        def join(self, timeout=None):
+            pass
+
+    class FakeUI:
+        def __init__(self, on_quit=None):
+            pass
+        def run(self):
+            pass
+        def request_quit(self):
+            pass
+
+    monkeypatch.setattr(main_mod, "_gia_avviato", lambda: False)
+    monkeypatch.setattr(main_mod.vad, "start_audio_stream", lambda: None)
+    monkeypatch.setattr(main_mod.tts, "start_worker", lambda: None)
+    monkeypatch.setattr(main_mod, "Orchestrator", FakeOrch)
+    monkeypatch.setattr(main_mod.earcon, "play", lambda _n: None)
+    monkeypatch.setattr(main_mod.keyboard, "GlobalHotKeys", lambda _m: SimpleNamespace(start=lambda: None, stop=lambda: None))
+    monkeypatch.setattr(main_mod, "StatusUI", FakeUI)
+
+    main_mod.main()
+    assert recorded_hooks[0] is apprendimento.flush_sincrono
+
+
+# ---------------------------------------------------------------------------
+# D15: _is_self_mic_entry riconosce sia .venv che python base
+# ---------------------------------------------------------------------------
+def test_d15_is_self_mic_entry_matches_venv_and_base_exe(monkeypatch):
+    from uno.daemon import context_watcher as cw
+
+    cw._self_exe_paths.cache_clear()
+    monkeypatch.setattr(cw.sys, "executable", r"C:\proj\uno 3.0\.venv\Scripts\python.exe")
+    monkeypatch.setattr(cw.psutil, "Process", lambda: SimpleNamespace(exe=lambda: r"C:\Python312\python.exe"))
+    assert cw._is_self_mic_entry(r"C:#Python312#python.exe") is True
+    assert cw._is_self_mic_entry(r"C:#proj#uno 3.0#.venv#Scripts#python.exe") is True
+    assert cw._is_self_mic_entry(r"C:#Program Files#Discord#Discord.exe") is False
+    cw._self_exe_paths.cache_clear()

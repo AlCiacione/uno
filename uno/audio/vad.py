@@ -138,11 +138,13 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
     if config.WAKEWORD_ENABLED and state.phase == state.AgentPhase.IDLE:
         det = get_wakeword_detector()
         if det is not None and det.available and det.detect(clean_160):
+            with _coda_lock:
+                _barge_coda = []
             if state.event_bus is not None:
                 state.event_bus.emit_threadsafe(
                     Priority.USER_VOICE,
                     "wakeword_triggered",
-                    {},
+                    {"da_wakeword": True},
                     source="wakeword",
                 )
 
@@ -229,6 +231,8 @@ def stream_utterance_with_vad(
     silence_duration: float = config.VAD_SILENCE_DURATION,
     max_wait_seconds: float = config.RECORD_MAX_WAIT_SECONDS,
     max_speech_seconds: float = config.RECORD_MAX_SPEECH_SECONDS,
+    interrompi=None,
+    da_wakeword: bool = False,
 ) -> bool:
     """Invia in tempo reale i chunk int16 @ 16 kHz parlati a `on_chunk` senza attendere fine frase.
     Ritorna True se ha rilevato parlato, False se silenzio/timeout/stop.
@@ -265,19 +269,31 @@ def stream_utterance_with_vad(
         _capturing.set()  # dentro il lock: nessun blocco fra la coda e la cattura va perso
     if prebuffer is not None and coda:
         on_chunk(np.concatenate(coda))
+    pending_chunks: deque[np.ndarray] = deque()
+    if prebuffer is None and da_wakeword and coda:
+        raw_f32 = np.concatenate(coda).astype(np.float32) / 32768.0
+        for i in range(0, len(raw_f32) - 511, 512):
+            pending_chunks.append(raw_f32[i:i + 512])
     try:
         while not state.stop_event.is_set():
+            if not is_speaking and interrompi is not None and interrompi():
+                break
             if not is_speaking and (time.time() - start_time) > max_wait_seconds:
                 break
             if inizio_parlato is not None and (time.time() - inizio_parlato) > max_speech_seconds:
                 logger.info(f"[VAD] parlato oltre {max_speech_seconds:.0f}s: chiudo la frase")
                 break
-            try:
-                chunk = state.audio_queue.get(timeout=0.5)
-            except queue.Empty:
-                if not is_speaking and (time.time() - start_time) > max_wait_seconds:
-                    break
-                continue
+            if pending_chunks:
+                chunk = pending_chunks.popleft()
+            else:
+                try:
+                    chunk = state.audio_queue.get(timeout=0.1 if interrompi is not None else 0.5)
+                except queue.Empty:
+                    if not is_speaking and interrompi is not None and interrompi():
+                        break
+                    if not is_speaking and (time.time() - start_time) > max_wait_seconds:
+                        break
+                    continue
             chunk_i16 = np.clip(np.round(chunk * 32768.0), -32768, 32767).astype(np.int16)
             score = _vad_score(chunk)
             if score > config.VAD_CONFIDENCE_THRESHOLD:

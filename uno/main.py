@@ -49,11 +49,11 @@ def main():
     ui_app = StatusUI(on_quit=orch.stop)
     state.ui_app = ui_app
 
+    orch.add_shutdown_hook(apprendimento.flush_sincrono)
     orch.add_shutdown_hook(listener.stop)
     orch.add_shutdown_hook(worker.shutdown)
     orch.add_shutdown_hook(ui_control.shutdown)
     orch.add_shutdown_hook(browser_cdp.close_browser)
-    orch.add_shutdown_hook(apprendimento.flush_sincrono)
     orch.add_shutdown_hook(live.chiudi)
     orch.add_shutdown_hook(vad.stop_audio_stream)
     orch.add_shutdown_hook(tts.drain_pending)
@@ -61,7 +61,7 @@ def main():
     orch.add_shutdown_hook(ui_app.request_quit)
 
     ui_app.run()
-    orch.join(timeout=3.0)
+    orch.join(timeout=8.0)
 
 
 if __name__ == "__main__":

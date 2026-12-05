@@ -1,6 +1,7 @@
 """Dispatcher unico dei tool per UNO 3.0 (usato da Gemini Live)."""
 from dataclasses import dataclass
 import json
+import urllib.parse
 
 from .. import config
 from ..audio import earcon
@@ -18,13 +19,13 @@ class ToolMeta:
 
 
 TOOL_METADATA: dict[str, ToolMeta] = {
-    "get_weather": ToolMeta(),
+    "get_weather": ToolMeta(outbound_network=True),
     "calculate": ToolMeta(),
     "promemoria": ToolMeta(),
     "conferma": ToolMeta(),
     "task": ToolMeta(),
     "nuova_sessione": ToolMeta(),
-    "pensaci_bene": ToolMeta(),
+    "pensaci_bene": ToolMeta(outbound_network=True),
     "search_web": ToolMeta(reads_untrusted=True, outbound_network=True),
     "leggi_pagina": ToolMeta(reads_untrusted=True, outbound_network=True),
     "wolfram_alpha": ToolMeta(outbound_network=True),
@@ -35,6 +36,8 @@ TOOL_METADATA: dict[str, ToolMeta] = {
     "file": ToolMeta(),   # reading/mutating gestiti internamente per singola azione
     "shell": ToolMeta(),  # 3-Tier gestito internamente da shell.py
     "pc": ToolMeta(),     # appunti/schermo impostano taint internamente
+    "ui_control": ToolMeta(),
+    "browser": ToolMeta(),
 }
 
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
@@ -111,13 +114,19 @@ def _outbound_payload_text(fn_args: dict) -> str:
 
 
 def _literal_summary(fn_name: str, fn_args: dict) -> str:
+    """Riassunto all'infinito: il popup e la voce dicono 'Confermi di <riassunto>?'."""
     if fn_name == "open_url":
-        return f"open_url: aprire {fn_args.get('url', '')}"
+        return f"aprire il sito {fn_args.get('url', '')}"
     if fn_name == "open_app":
-        return f"open_app: avviare {fn_args.get('app_name') or fn_args.get('app', '')}"
+        return f"avviare l'app {fn_args.get('app_name') or fn_args.get('app', '')}"
     if fn_name == "memoria":
-        return f"memoria ({fn_args.get('azione', '')}): {fn_args.get('fatto', '')}"
+        verbo = "dimenticare" if fn_args.get("azione") == "dimentica" else "ricordare"
+        return f"{verbo}: {fn_args.get('fatto', '')}"
     return f"eseguire {fn_name} ({fn_args})"
+
+
+# Chiamate di rete che non contano nel tetto per turno (solo controllo del contenuto) e loro limite di testo.
+_OUTBOUND_SENZA_TETTO = {"get_weather": None, "pensaci_bene": 2000}
 
 
 def _classify_status(res: str) -> tuple[str, bool]:
@@ -127,7 +136,7 @@ def _classify_status(res: str) -> tuple[str, bool]:
         return "blocked", False
     if res.startswith("Operazione avviata in background"):
         return "background", False
-    if res.startswith("Errore"):
+    if res.startswith(("Errore", "Espressione non valida")):
         return "error", False
     return "ok", False
 
@@ -149,18 +158,52 @@ def esegui_tool_strutturato(tc) -> dict:
     )
 
     if state.turno_tainted and meta.outbound_network and fn_name != "open_url":
+        payload_txt = _outbound_payload_text(fn_args)
+        from .tools import memoria_fatti
+        locali = [*state.session_read_snippets, *memoria_fatti()]
+        senza_tetto = fn_name in _OUTBOUND_SENZA_TETTO
         ok_out, reason = security.check_outbound_allowed(
-            _outbound_payload_text(fn_args),
-            local_snippets=state.session_read_snippets,
+            payload_txt,
+            local_snippets=locali,
             extra_secrets=config.SECRETS,
             tainted=True,
             outbound_count=state.tainted_outbound_count,
+            max_chars=_OUTBOUND_SENZA_TETTO.get(fn_name),
+            check_cap=not senza_tetto,
+            precedenti=state.outbound_testi,
         )
         if not ok_out:
+            if (
+                fn_name == "leggi_pagina"
+                and "troppo lunga" in reason
+                and security.check_outbound_allowed(
+                    payload_txt,
+                    local_snippets=locali,
+                    extra_secrets=config.SECRETS,
+                    tainted=True,
+                    outbound_count=state.tainted_outbound_count,
+                    max_chars=config.BROWSER_URL_MAX_CHARS,
+                    check_cap=False,
+                    precedenti=state.outbound_testi,
+                )[0]
+            ):
+                url = str(fn_args.get("url") or "")
+                host = urllib.parse.urlsplit(url).hostname or url[:40]
+                res = _chiedi(
+                    f"leggi_pagina: aprire {url}",
+                    lambda: fn(**fn_args),
+                    tool_name="leggi_pagina",
+                    args=fn_args,
+                    voice_summary=f"leggere una pagina su {host} ({len(url)} caratteri)",
+                    ui_only=True,
+                )
+                return {"status": "pending_confirmation", "retryable": False, "result": res}
             msg = f"Bloccato per sicurezza: {reason}."
             tools_logger.warning(f"BLOCCATO {fn_name}: {msg}")
             return {"status": "blocked", "retryable": False, "result": msg}
-        state.tainted_outbound_count += 1
+        state.outbound_testi.append(payload_txt)
+        if not senza_tetto:
+            state.tainted_outbound_count += 1
 
     try:
         ha_librerie = (
@@ -177,7 +220,12 @@ def esegui_tool_strutturato(tc) -> dict:
     except Exception as e:
         tool_result = f"Errore in {fn_name}: {e}"
 
-    limite = config.LEGGI_PAGINA_MAX_CHARS + 200 if fn_name == "leggi_pagina" else config.MAX_TOOL_OUTPUT_CHARS
+    if fn_name == "leggi_pagina":
+        limite = config.LEGGI_PAGINA_MAX_CHARS + 200
+    elif fn_name in ("browser", "ui_control"):
+        limite = config.BROWSER_READ_MAX_CHARS
+    else:
+        limite = config.MAX_TOOL_OUTPUT_CHARS
     tool_result = str(tool_result)[:limite]
     tools_logger.info(f"RISULTATO {fn_name}: {tool_result}")
     status, retryable = _classify_status(tool_result)

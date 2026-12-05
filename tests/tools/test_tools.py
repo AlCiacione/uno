@@ -55,14 +55,19 @@ def test_memoria_crud_cap_dimentica_and_corrupted_file_recovery(tmp_path, monkey
         memoria("ricorda", f"fatto {i}")
     assert "Fluent" not in memoria_prompt()
     assert memoria_prompt().count("\n- ") == config.MEMORIA_MAX_FATTI
-    assert memoria("dimentica", "FATTO 1") == "Dimenticati 11 fatti."  # 1, 10-19
+    # Piu' fatti insieme: prima la conferma con l'elenco, poi la cancellazione.
+    assert memoria("dimentica", "FATTO 1").startswith("IN ATTESA DI CONFERMA")  # 1, 10-19
+    state.turno_utente += 1
+    state.testo_utente = "sì"
+    from uno.tools.file_e_python import conferma
+    assert conferma() == "Dimenticati 11 fatti."
     assert memoria("dimentica", "zzzz").startswith("Nessun fatto")
     assert memoria("dimentica", "a").startswith("Errore")
     assert memoria("dimentica", "zzz").startswith("Errore")
 
     memoria("ricorda", "Preferisce risposte brevi")
     memoria("ricorda", "Preferisce risposte brevi con esempi")
-    assert memoria("dimentica", "Preferisce risposte brevi", esatto=True) == "Dimenticato 1 fatto."
+    assert memoria("dimentica", "Preferisce risposte brevi", esatto=True) == "Dimenticato: Preferisce risposte brevi"
     assert "Preferisce risposte brevi con esempi" in memoria_prompt()
 
     with open(config.MEMORIA_FILE, "w", encoding="utf-8") as f:
@@ -98,7 +103,7 @@ async def test_promemoria_timer_emits_proactive_urgent_on_event_bus(monkeypatch)
 
     monkeypatch.setattr(tools.threading, "Timer", _ImmediateTimer)
     res = promemoria("timer", "1", "Pausa")
-    assert "Promemoria impostato" in res
+    assert res.startswith("Impostato timer")
 
     ev = await asyncio.wait_for(bus.get(), timeout=1.0)
     assert ev.kind == "proactive_notice"

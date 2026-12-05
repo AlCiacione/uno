@@ -56,9 +56,13 @@ class BackgroundWorker:
             return
         if job.status == "cancelled":
             return
-        msg = f"Task {job.label} ({job.task_id}) completato: {job.output[:240]}"
+        # Va letto a voce: solo l'esito e, se fallisce, la prima riga utile; i dettagli con task('stato').
+        nome = job.label.split()[0] if job.label else "in background"
         if job.status in ("error", "timeout"):
-            msg = f"Task {job.label} ({job.task_id}) fallito: {job.output[:240]}"
+            prima = next((r.strip() for r in job.output.splitlines() if r.strip() and not r.startswith("[")), "")
+            msg = f"Il task {nome} è fallito" + (f": {prima[:100]}" if prima else ".")
+        else:
+            msg = f"Il task {nome} è terminato. Chiedimi pure il risultato."
         bus.emit_threadsafe(
             Priority.WORKER_RESULT,
             "worker_result",

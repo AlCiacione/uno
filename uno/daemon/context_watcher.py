@@ -125,7 +125,101 @@ def _check_mic_key(root_key, sub_path: str) -> bool:
     return False
 
 
+_wasapi = None  # interfacce COM costruite al primo uso
+
+
+def _interfacce_wasapi():
+    """Le poche interfacce Core Audio che servono, dichiarate con comtypes (gia' tra le dipendenze)."""
+    global _wasapi
+    if _wasapi is not None:
+        return _wasapi
+    import comtypes
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+
+    P = ctypes.POINTER
+
+    class IAudioSessionControl2(IUnknown):
+        _iid_ = GUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "GetState", (["out"], P(ctypes.c_int), "s")),
+            *[COMMETHOD([], HRESULT, n) for n in ("GetDisplayName", "SetDisplayName", "GetIconPath", "SetIconPath",
+                                                  "GetGroupingParam", "SetGroupingParam",
+                                                  "RegisterAudioSessionNotification",
+                                                  "UnregisterAudioSessionNotification",
+                                                  "GetSessionIdentifier", "GetSessionInstanceIdentifier")],
+            COMMETHOD([], HRESULT, "GetProcessId", (["out"], P(wintypes.DWORD), "pid")),
+        ]
+
+    class IAudioSessionEnumerator(IUnknown):
+        _iid_ = GUID("{E2F5BB11-0570-40CA-ACDD-3AA01277DEE8}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "GetCount", (["out"], P(ctypes.c_int), "n")),
+            COMMETHOD([], HRESULT, "GetSession", (["in"], ctypes.c_int, "i"), (["out"], P(P(IUnknown)), "s")),
+        ]
+
+    class IAudioSessionManager2(IUnknown):
+        _iid_ = GUID("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "GetAudioSessionControl"),
+            COMMETHOD([], HRESULT, "GetSimpleAudioVolume"),
+            COMMETHOD([], HRESULT, "GetSessionEnumerator", (["out"], P(P(IAudioSessionEnumerator)), "e")),
+        ]
+
+    class IMMDevice(IUnknown):
+        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "Activate", (["in"], P(GUID), "iid"), (["in"], wintypes.DWORD, "ctx"),
+                      (["in"], ctypes.c_void_p, "params"), (["out"], P(P(IAudioSessionManager2)), "out")),
+        ]
+
+    class IMMDeviceCollection(IUnknown):
+        _iid_ = GUID("{0BD7A1BE-7A1A-44DB-8397-CC5392387B5E}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "GetCount", (["out"], P(ctypes.c_uint), "n")),
+            COMMETHOD([], HRESULT, "Item", (["in"], ctypes.c_uint, "i"), (["out"], P(P(IMMDevice)), "d")),
+        ]
+
+    class IMMDeviceEnumerator(IUnknown):
+        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "EnumAudioEndpoints", (["in"], ctypes.c_int, "flow"),
+                      (["in"], wintypes.DWORD, "mask"), (["out"], P(P(IMMDeviceCollection)), "c")),
+        ]
+
+    _wasapi = (comtypes, GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator,
+               IAudioSessionManager2, IAudioSessionControl2)
+    return _wasapi
+
+
+def _microfono_attivo_altrove_wasapi() -> bool:
+    """True se un altro processo ha una sessione di acquisizione attiva su un microfono qualsiasi.
+
+    Il registro di Windows (sotto) su questo PC non annota l'uso del microfono, nemmeno
+    quello di UNO: senza questo controllo una chiamata non attivava il silenzio."""
+    comtypes, clsid, IEnum, IMgr2, ICtl2 = _interfacce_wasapi()
+    comtypes.CoInitialize()
+    try:
+        enum = comtypes.CoCreateInstance(clsid, IEnum, comtypes.CLSCTX_ALL)
+        dispositivi = enum.EnumAudioEndpoints(1, 1)  # eCapture, DEVICE_STATE_ACTIVE
+        mio = os.getpid()
+        for i in range(dispositivi.GetCount()):
+            mgr = dispositivi.Item(i).Activate(ctypes.byref(IMgr2._iid_), comtypes.CLSCTX_ALL, None)
+            sessioni = mgr.GetSessionEnumerator()
+            for j in range(sessioni.GetCount()):
+                ctl = sessioni.GetSession(j).QueryInterface(ICtl2)
+                if ctl.GetState() == 1 and ctl.GetProcessId() not in (0, mio):  # AudioSessionStateActive
+                    return True
+        return False
+    finally:
+        comtypes.CoUninitialize()
+
+
 def _is_mic_in_use_by_others() -> bool:
+    try:
+        if _microfono_attivo_altrove_wasapi():
+            return True
+    except Exception as e:
+        logger.debug(f"[CONTEXT] controllo WASAPI microfono fallito: {e!r}")
     base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
     return _check_mic_key(winreg.HKEY_CURRENT_USER, base)
 

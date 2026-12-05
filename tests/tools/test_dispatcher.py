@@ -59,7 +59,7 @@ def test_esegui_tool_taint_gated_requires_confirmation_only_for_risky_tools(monk
         {"function": {"name": "open_app", "arguments": '{"app": "notepad"}'}}
     )["result"]
     assert res_app == "IN ATTESA DI CONFERMA"
-    assert len(chiedi_calls) == 1 and "open_app" in chiedi_calls[0]
+    assert len(chiedi_calls) == 1 and "notepad" in chiedi_calls[0]
 
     # Tool sicuro (calculate): eseguito direttamente senza _chiedi.
     res_calc = dispatcher.esegui_tool_strutturato(
@@ -73,4 +73,4 @@ def test_esegui_tool_taint_gated_requires_confirmation_only_for_risky_tools(monk
         {"function": {"name": "memoria", "arguments": '{"azione": "ricorda", "fatto": "test"}'}}
     )["result"]
     assert res_mem == "IN ATTESA DI CONFERMA"
-    assert len(chiedi_calls) == 2 and "memoria" in chiedi_calls[1]
+    assert len(chiedi_calls) == 2 and "ricordare" in chiedi_calls[1]

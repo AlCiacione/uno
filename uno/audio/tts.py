@@ -56,12 +56,14 @@ threading.Thread(target=_run_loop, daemon=True).start()
 async def _synth_coro(text, sink=None):
     """Chiama Edge TTS: ogni pezzo di mp3 va subito in `sink` (queue.Queue, None
     = fine, sempre inviato) e a fine sintesi ritorna l'mp3 completo."""
-    comm = edge_tts.Communicate(text, config.EDGE_VOICE, rate=config.EDGE_RATE,
-                                volume=config.EDGE_VOLUME, pitch=config.EDGE_PITCH,
-                                connect_timeout=config.EDGE_CONNECT_TIMEOUT,
-                                receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
     buf = bytearray()
     try:
+        # Dentro il try: con una voce scritta male Communicate solleva subito, e senza
+        # il None finale chi aspetta su sink restava bloccato per sempre.
+        comm = edge_tts.Communicate(text, config.EDGE_VOICE, rate=config.EDGE_RATE,
+                                    volume=config.EDGE_VOLUME, pitch=config.EDGE_PITCH,
+                                    connect_timeout=config.EDGE_CONNECT_TIMEOUT,
+                                    receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
         async for chunk in comm.stream():
             if chunk["type"] == "audio":
                 buf += chunk["data"]

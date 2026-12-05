@@ -40,6 +40,7 @@ turno_tainted = False                 # True se la sessione ha letto dati estern
 taint_sources: list[str] = []         # fonti che hanno attivato il taint nella sessione
 session_read_snippets: list[str] = [] # ultimi contenuti di file locali letti (anti-esfiltrazione)
 tainted_outbound_count = 0            # chiamate outbound effettuate nel turno tainted corrente
+outbound_testi: list[str] = []        # testi usciti in contesto tainted (segreti spezzati in piu' chiamate)
 
 # --- Pub-sub verso la UI Tkinter (thread-safe) ---
 ui_app = None                         # riferimento all'app UI, None finche' non e' avviata
@@ -129,3 +130,4 @@ def reset_taint() -> None:
     tainted_outbound_count = 0
     taint_sources.clear()
     session_read_snippets.clear()
+    outbound_testi.clear()

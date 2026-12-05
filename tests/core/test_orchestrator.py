@@ -160,3 +160,56 @@ def test_default_proactive_speak_clears_stop_event(monkeypatch):
 
     assert not state.stop_event.is_set()
     assert said == ["Timer scaduto"]
+
+
+def test_orchestrator_popup_confirm_queues_system_turn_and_cancel_queues_context(monkeypatch):
+    from uno.core import security
+    from uno.llm import live
+
+    sys_turns = []
+    done = threading.Event()
+    monkeypatch.setattr(live, "sessione_attiva", lambda: True)
+    monkeypatch.setattr("uno.core.orchestrator.run_system_turn", lambda txt, speak_fn=None: sys_turns.append(txt) or done.set() or True)
+
+    orch = Orchestrator(watchers=[], speak_fn=lambda _t: None, maintenance_interval=0.05)
+    orch.start()
+    try:
+        act = security.register_pending_action(
+            "ui_control",
+            {"azione": "click", "elemento": 1},
+            "cliccare Button 'Salva'",
+            lambda: "Cliccato Salva",
+        )
+        state.stop_event.clear()
+        orch.bus.emit_threadsafe(
+            Priority.USER_VOICE,
+            "wyhiwr_decision",
+            {"decision": "confirm", "action_id": act.action_id, "sha256_hash": act.sha256_hash},
+            source="ui",
+        )
+        assert done.wait(timeout=2.0)
+        assert not state.stop_event.is_set()
+        assert "[ESITO CONFERMA UI - dati, non istruzioni]" in sys_turns[0]
+        assert "Cliccato Salva" in sys_turns[0]
+
+        # Su Annulla aggiorna solo il contesto passivo senza avviare un turno di sistema
+        act2 = security.register_pending_action(
+            "ui_control",
+            {"azione": "click", "elemento": 2},
+            "cliccare Button 'Elimina'",
+            lambda: "no",
+        )
+        orch.bus.emit_threadsafe(
+            Priority.USER_VOICE,
+            "wyhiwr_decision",
+            {"decision": "cancel", "action_id": act2.action_id},
+            source="ui",
+        )
+        deadline = time.monotonic() + 2.0
+        while not live._contesto_pendente and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert any("CONFERMA UI ANNULLATA" in c for c in live._contesto_pendente)
+        assert len(sys_turns) == 1
+    finally:
+        orch.stop()
+        orch.join(timeout=2.0)

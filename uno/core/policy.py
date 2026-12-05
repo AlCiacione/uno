@@ -131,6 +131,7 @@ class PolicyEngine:
         if not ready:
             return None
 
+        ready = ready[:4]  # gli altri restano in coda per il giro dopo, non si perdono
         for item in ready:
             self._deferred.pop(item.key, None)
 
@@ -139,5 +140,5 @@ class PolicyEngine:
 
         if len(ready) == 1:
             return ready[0].text
-        joined = "; ".join(item.text.rstrip(".") for item in ready[:4])
+        joined = "; ".join(item.text.rstrip(".") for item in ready)
         return f"Mentre eri occupato: {joined}."

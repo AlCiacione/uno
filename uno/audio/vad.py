@@ -57,6 +57,13 @@ _cap_buf = np.zeros(0, dtype=np.float32)
 _prebuffer = deque(maxlen=max(1, config.BARGE_IN_PREBUFFER_MS // 10))
 _wakeword: WakeWordDetector | None = None
 
+# Dopo un barge-in il nuovo ascolto parte con qualche centinaio di ms di ritardo (fine
+# del ciclo vecchio, nuovo thread): in quel buco la domanda andava persa. Qui si
+# accumula l'audio dal momento del barge-in finche' il nuovo ascolto non lo prende.
+_barge_coda: list | None = None
+_coda_lock = threading.Lock()
+_CODA_MAX_BLOCCHI = 1000  # 10 s di blocchi da 10 ms
+
 _input_stream = None
 _capturing = threading.Event()
 _raw_audio_queue: queue.Queue = queue.Queue(maxsize=64)
@@ -81,12 +88,17 @@ def get_wakeword_detector() -> WakeWordDetector | None:
 
 def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None) -> np.ndarray:
     """Pipeline 10 ms: raw -> WebRTC AEC -> prebuffer -> audio_queue / barge-in / wake-word."""
-    global _cap_buf, _barge_buf, _barge_hits
+    global _cap_buf, _barge_buf, _barge_hits, _barge_coda
 
     clean_160 = aec.process_capture_16k(raw_160_int16, adc_time=adc_time)
     clean_f32 = clean_160.astype(np.float32) / 32768.0
     state.mic_level = float(np.sqrt(np.mean(clean_f32 * clean_f32)))
     _prebuffer.append(clean_160.copy())
+    with _coda_lock:
+        if _barge_coda is not None:
+            _barge_coda.append(clean_160.copy())
+            if len(_barge_coda) > _CODA_MAX_BLOCCHI:
+                del _barge_coda[0]
 
     if _capturing.is_set() and not state.stop_event.is_set():
         _cap_buf = np.concatenate([_cap_buf, clean_f32])
@@ -105,6 +117,8 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
                 _barge_hits += 1
                 if _barge_hits >= config.BARGE_IN_MIN_FRAMES:
                     prebuf = np.concatenate(list(_prebuffer)) if _prebuffer else np.zeros(0, dtype=np.int16)
+                    with _coda_lock:
+                        _barge_coda = []
                     _barge_reset()
                     state.stop_event.set()
                     tts.drain_pending()
@@ -214,15 +228,25 @@ def stream_utterance_with_vad(
     prebuffer: np.ndarray | None = None,
     silence_duration: float = config.VAD_SILENCE_DURATION,
     max_wait_seconds: float = config.RECORD_MAX_WAIT_SECONDS,
+    max_speech_seconds: float = config.RECORD_MAX_SPEECH_SECONDS,
 ) -> bool:
     """Invia in tempo reale i chunk int16 @ 16 kHz parlati a `on_chunk` senza attendere fine frase.
-    Ritorna True se ha rilevato parlato, False se silenzio/timeout/stop."""
+    Ritorna True se ha rilevato parlato, False se silenzio/timeout/stop.
+
+    La pausa che chiude la frase dipende da quanto si e' gia' parlato: una risposta
+    breve ("si'", "basta") chiude subito, una frase lunga tollera le pause per pensare."""
+    global _barge_coda
     _vad_reset()
     pre_buffer: deque[np.ndarray] = deque(maxlen=5)
-    chunks_for_silence = int((config.SAMPLE_RATE / 512) * silence_duration)
+    blocchi_al_secondo = config.SAMPLE_RATE / 512
+    chunks_breve = int(blocchi_al_secondo * config.VAD_SILENCE_SHORT)
+    chunks_lunga = int(blocchi_al_secondo * silence_duration)
+    soglia_breve = int(blocchi_al_secondo * config.VAD_SHORT_UTTERANCE_SECONDS)
     start_time = time.time()
     is_speaking = False
     silence_chunks = 0
+    speech_chunks = 0
+    inizio_parlato = None
 
     while not state.audio_queue.empty():
         try:
@@ -232,12 +256,21 @@ def stream_utterance_with_vad(
 
     if prebuffer is not None and len(prebuffer) > 0:
         is_speaking = True
+        inizio_parlato = time.time()
+        speech_chunks = soglia_breve  # dopo un barge-in si sta gia' parlando
         on_chunk(np.asarray(prebuffer, dtype=np.int16).reshape(-1))
 
-    _capturing.set()
+    with _coda_lock:
+        coda, _barge_coda = _barge_coda, None
+        _capturing.set()  # dentro il lock: nessun blocco fra la coda e la cattura va perso
+    if prebuffer is not None and coda:
+        on_chunk(np.concatenate(coda))
     try:
         while not state.stop_event.is_set():
             if not is_speaking and (time.time() - start_time) > max_wait_seconds:
+                break
+            if inizio_parlato is not None and (time.time() - inizio_parlato) > max_speech_seconds:
+                logger.info(f"[VAD] parlato oltre {max_speech_seconds:.0f}s: chiudo la frase")
                 break
             try:
                 chunk = state.audio_queue.get(timeout=0.5)
@@ -250,16 +283,18 @@ def stream_utterance_with_vad(
             if score > config.VAD_CONFIDENCE_THRESHOLD:
                 if not is_speaking:
                     is_speaking = True
+                    inizio_parlato = time.time()
                     for pb in pre_buffer:
                         on_chunk(pb)
                     pre_buffer.clear()
                 silence_chunks = 0
+                speech_chunks += 1
                 on_chunk(chunk_i16)
             else:
                 if is_speaking:
                     silence_chunks += 1
                     on_chunk(chunk_i16)
-                    if silence_chunks > chunks_for_silence:
+                    if silence_chunks > (chunks_breve if speech_chunks < soglia_breve else chunks_lunga):
                         break
                 else:
                     pre_buffer.append(chunk_i16)

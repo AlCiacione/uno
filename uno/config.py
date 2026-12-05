@@ -47,9 +47,14 @@ REQUEST_TIMEOUT = 20
 
 # --- Audio: VAD (locale) ---
 SAMPLE_RATE = 16000
-VAD_SILENCE_DURATION = 0.30               # silenzio che chiude la frase: piu' basso = risposta prima, ma rischio di tagliare le pause
+# Silenzio che chiude la frase. Con 0,30 una pausa di 0,4 s tagliava la frase a meta'
+# (prove del 4/12): ora le frasi lunghe tollerano 0,6 s, le risposte brevi chiudono a 0,35.
+VAD_SILENCE_DURATION = 0.60               # dopo almeno VAD_SHORT_UTTERANCE_SECONDS di parlato
+VAD_SILENCE_SHORT = 0.35                  # risposte brevi ("si'", "no", "basta")
+VAD_SHORT_UTTERANCE_SECONDS = 0.8
 VAD_CONFIDENCE_THRESHOLD = 0.5
-RECORD_MAX_WAIT_SECONDS = 12          # tetto massimo alla durata di una registrazione
+RECORD_MAX_WAIT_SECONDS = 12          # attesa massima dell'inizio del parlato
+RECORD_MAX_SPEECH_SECONDS = 180       # tetto al parlato continuo (TV accesa, rumore): un dettato di 84 s passa
 
 # --- Audio: Edge TTS (voci neural it-IT) + DSP voce sintetica ---
 # Voce stile PDA di Subnautica: Isabella appena abbassata (~211 Hz; la PDA sta a
@@ -130,6 +135,7 @@ CONVERSAZIONE_SILENZIO = 60
 UI_COLOR_IDLE = "#333333"
 UI_COLOR_LISTEN = "#00FF00"
 UI_COLOR_SPEAK = "#0088FF"
+UI_COLOR_THINK = "#FFAA00"
 UI_COLOR_ERROR = "#FF0000"
 UI_SIZE = 40                          # lato della finestra del pallino, in pixel
 UI_PULSE_GAIN = 8.0                   # quanto il pallino si gonfia col volume (regola a occhio)
@@ -153,7 +159,9 @@ AEC_DELAY_OFFSET_MS = 0
 WAKEWORD_ENABLED = True
 WAKEWORD_MODELS_DIR = os.path.join(BASE_DIR, "audio", "models")
 WAKEWORD_MODEL_PATH = os.path.join(WAKEWORD_MODELS_DIR, "hey_jarvis_v0.1.onnx")
-WAKEWORD_THRESHOLD = 0.5
+# 0,5 ignorava quasi sempre "Hey Jarvis" detto all'italiana; 0,35 recupera poco (prove del 5/12:
+# 5 su 20 con voci italiane, 0 falsi su 48 frasi). Il rimedio vero e' un modello addestrato sulla pronuncia italiana.
+WAKEWORD_THRESHOLD = 0.35
 WAKEWORD_COOLDOWN_SECONDS = 2.0
 BARGE_IN_ENABLED = True
 BARGE_IN_VAD_THRESHOLD = 0.75
@@ -166,13 +174,26 @@ TAINT_MAX_OUTBOUND = 2
 TAINT_MAX_QUERY_CHARS = 200
 SHELL_ALLOW_FILE = os.path.join(DATA_DIR, "shell_allow.json")
 SHELL_TIMEOUT = 120
-SHELL_BASE_ALLOW = {"git": {"add", "commit", "pull"}, "uv": None, "ffmpeg": None}
+# uv e ffmpeg non sono liberi: "uv run" esegue codice qualsiasi, ffmpeg sovrascrive file e invia dati in rete.
+SHELL_BASE_ALLOW = {"git": {"add", "commit", "pull"}}
 READER_MODEL = DEEPSEEK_MODEL
 READER_MIN_CHARS = 800
 WORKER_MAX_CONCURRENT = 2
 WORKER_MAX_PER_DAY = 50
 WORKER_FAST_WAIT_SECONDS = 2.0
 LIVE_CUSTOM_VOCABULARY: list[str] = []
+
+# --- UNO 3.0: UI Automation e Browser CDP Isolato (Fase 4) ---
+UI_COM_TIMEOUT_SECONDS = 5.0
+UI_MAX_NODES = 60
+UI_MAX_DEPTH = 6
+UI_WRITE_ALLOWLIST = ["notepad", "calc", "calculatorapp", "mspaint", "winword", "excel"]
+BROWSER_CDP_PROFILE_DIR = os.path.join(DATA_DIR, "browser_cdp_profile")
+BROWSER_IDLE_CLOSE_SECONDS = 900
+BROWSER_READ_MAX_CHARS = 8000
+BROWSER_MAX_NODES = 80
+BROWSER_URL_MAX_CHARS = 1000
+BROWSER_EXECUTABLE = ""
 
 # --- System prompt ---
 # In inglese: a parita' di contenuto costa meno token dell'italiano (va rimandato a

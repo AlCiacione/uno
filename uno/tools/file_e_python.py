@@ -24,7 +24,7 @@ SANDBOX = os.path.realpath(config.SANDBOX_DIR)
 HOME = os.path.realpath(os.path.expanduser("~"))
 
 
-def _chiedi(cosa, esegui, tool_name="file", args=None, allow_always_binary=None):
+def _chiedi(cosa, esegui, tool_name="file", args=None, allow_always_binary=None, voice_summary=None, ui_only=False):
     """Registra una PendingAction WYHIWR in security e chiede conferma a Giacomo."""
     security.register_pending_action(
         tool_name,
@@ -34,9 +34,17 @@ def _chiedi(cosa, esegui, tool_name="file", args=None, allow_always_binary=None)
         tainted_warning=state.turno_tainted,
         taint_sources=state.taint_sources,
         allow_always_binary=allow_always_binary,
+        voice_summary=voice_summary,
+        ui_only=ui_only,
     )
+    v_sum = voice_summary or cosa
+    if ui_only:
+        return (
+            f"IN ATTESA DI CONFERMA: di' a Giacomo, in una frase, di cliccare Conferma sul popup per: {v_sum}. "
+            "Non chiamare 'conferma' a voce."
+        )
     return (
-        f"IN ATTESA DI CONFERMA: chiedi a Giacomo, in una frase, se conferma: {cosa}. "
+        f"IN ATTESA DI CONFERMA: chiedi a Giacomo, in una frase, se conferma: {v_sum}. "
         "Se risponde di si', chiama 'conferma'."
     )
 
@@ -194,7 +202,9 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
         d, d_sandbox = _risolvi(destinazione) if azione in ("sposta", "copia") else (None, True)
         if p_sandbox and d_sandbox and not (state.turno_tainted and azione != "leggi"):
             return _esegui(azione, p, d, contenuto)
-        verbo = {"elimina": "spostare in DA ELIMINARE", "leggi": "aprire", "crea_cartella": "creare la cartella"}.get(azione, azione)
+        verbo = {"elimina": "spostare in DA ELIMINARE", "leggi": "aprire", "crea_cartella": "creare la cartella",
+                 "scrivi": "scrivere", "aggiungi": "aggiungere testo a", "sposta": "spostare",
+                 "copia": "copiare"}.get(azione, azione)
         cosa = f"{verbo} {_nome(p)}" + (f" in {_nome(d)}" if d else "")
         return _chiedi(
             cosa,
@@ -215,6 +225,83 @@ _ENV_PERMESSE = {
     "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
     "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH",
 }
+# Script liberi (senza conferma): solo questi moduli e niente introspezione.
+# Tutto il resto si esegue dopo che Giacomo ha visto e confermato lo script.
+# Esclusi apposta string, operator, functools, typing e dataclasses: offrono accesso agli
+# attributi per nome costruito a runtime (Formatter.get_field, attrgetter) o valutano stringhe.
+_MODULI_LIBERI = frozenset({
+    "math", "cmath", "statistics", "random", "decimal", "fractions", "datetime", "time", "calendar",
+    "json", "csv", "re", "textwrap", "itertools", "collections", "numbers", "enum", "heapq", "bisect",
+    "copy", "pprint", "pathlib", "numpy", "matplotlib", "mpl_toolkits",
+})
+_NOMI_VIETATI = frozenset({
+    "eval", "exec", "compile", "__import__", "getattr", "setattr", "delattr", "globals", "locals",
+    "vars", "breakpoint", "input", "help", "memoryview",
+})
+_ATTRIBUTI_VIETATI = frozenset({
+    "ctypeslib", "ctypes", "f2py", "distutils", "testing", "lib", "system",
+    "popen", "spawn", "import_module", "exec_module", "format_map",
+    # moduli di sistema raggiungibili come attributo di un modulo libero (pathlib.os, matplotlib.sys...)
+    "os", "sys", "builtins", "subprocess", "importlib", "shutil", "socket", "io", "codecs", "gc", "inspect",
+})
+_DUNDER_OK = frozenset({"__name__", "__file__", "__main__"})
+
+
+def _motivo_conferma(codice):
+    """'' se lo script sta nel sottoinsieme libero; altrimenti perche' serve la conferma."""
+    import ast
+    try:
+        albero = ast.parse(codice)
+    except SyntaxError:
+        return ""  # non parte nemmeno: l'errore torna al modello
+    moduli = {(a.asname or a.name).split(".")[0] for n in ast.walk(albero)
+              if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    for n in ast.walk(albero):
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            radice = n
+            while isinstance(radice, ast.Attribute):
+                radice = radice.value
+            if isinstance(radice, ast.Name) and radice.id in moduli:
+                return f"modifica il modulo {radice.id}"
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            if isinstance(n, ast.ImportFrom) and (n.level or not n.module):
+                return "usa un import relativo"
+            nomi = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module]
+            for nome in nomi:
+                parti = nome.split(".")
+                if parti[0] not in _MODULI_LIBERI or any(x.startswith("_") or x in _ATTRIBUTI_VIETATI for x in parti[1:]):
+                    return f"usa il modulo {nome}"
+            if isinstance(n, ast.ImportFrom):
+                for a in n.names:
+                    if a.name.startswith("_") or a.name in _ATTRIBUTI_VIETATI:
+                        return f"importa {a.name}"
+        elif isinstance(n, ast.Name) and ((n.id.startswith("__") and n.id not in _DUNDER_OK) or n.id in _NOMI_VIETATI):
+            return f"usa {n.id}"
+        elif isinstance(n, ast.keyword) and n.arg == "allow_pickle":
+            return "carica dati pickle"
+        elif isinstance(n, ast.Attribute) and (n.attr.startswith("_") or n.attr in _ATTRIBUTI_VIETATI):
+            return f"usa .{n.attr}"
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and "__" in n.value and n.value not in _DUNDER_OK:
+            return "contiene nomi interni"
+    return ""
+
+
+def _termina_albero(proc):
+    """Chiude uv e il Python figlio: col solo kill di uv lo script restava vivo."""
+    try:
+        import psutil
+        figli = psutil.Process(proc.pid).children(recursive=True)
+    except Exception:
+        figli = []
+    for p in [*figli]:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
 
 
 def _esegui_python(codice, consentiti, librerie=()):
@@ -222,7 +309,9 @@ def _esegui_python(codice, consentiti, librerie=()):
     temporaneo di uv (nulla si installa nel sistema ne' nell'ambiente di UNO); se
     tocca file fuori dalla sandbox mette in attesa di conferma e riesegue col
     percorso consentito."""
-    script = os.path.join(SANDBOX, "_script_uno.py")
+    nascosti = os.path.join(SANDBOX, ".script")
+    os.makedirs(nascosti, exist_ok=True)
+    script = os.path.join(nascosti, f"script_{uuid.uuid4().hex[:8]}.py")
     with open(script, "w", encoding="utf-8") as f:
         f.write(codice)
     prima = {n: os.path.getmtime(os.path.join(SANDBOX, n)) for n in os.listdir(SANDBOX)}
@@ -233,19 +322,30 @@ def _esegui_python(codice, consentiti, librerie=()):
             "UNO_ALLOW_NET": "0",
             "UNO_BLACKLIST_DIRS": os.pathsep.join(blacklisted_dirs()),
             "UNO_BLACKLIST_EXTS": ",".join(sorted(BLACKLISTED_EXTENSIONS)),
+            "UNO_BLACKLIST_NAMES": ",".join(sorted(security.BLACKLISTED_NAMES)),
             "MPLBACKEND": "Agg", "MPLCONFIGDIR": os.path.join(SANDBOX, ".matplotlib"),
             "TEMP": tmp, "TMP": tmp, "PYTHONIOENCODING": "utf-8"}
     con = [a for lib in (*config.PYTHON_LIBRERIE_BASE, *librerie) for a in ("--with", lib)]
     comando = [_UV, "run", "-q", "--no-project", "--python", config.PYTHON_VERSIONE, *con,
                "python", "-I", _RUNNER, script]
     try:
-        r = subprocess.run(comando, cwd=SANDBOX, env=env, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=config.PYTHON_TIMEOUT,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        return f"Script interrotto dopo {config.PYTHON_TIMEOUT} secondi."
-    tools_logger.info(f"[PYTHON] uscita={r.returncode} stdout={r.stdout[:500]!r} stderr={r.stderr[-500:]!r}")
-    fuori = re.search(r"UNO_FUORI_SANDBOX\|(\w+)\|(.+)", r.stderr)
+        proc = subprocess.Popen(comando, cwd=SANDBOX, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            stdout, stderr = proc.communicate(timeout=config.PYTHON_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _termina_albero(proc)
+            proc.communicate()
+            return f"Errore: script interrotto dopo {config.PYTHON_TIMEOUT} secondi."
+    finally:
+        try:
+            os.remove(script)
+        except OSError:
+            pass
+    tools_logger.info(f"[PYTHON] uscita={proc.returncode} stdout={stdout[:500]!r} stderr={stderr[-500:]!r}")
+    # L'ultima occorrenza: la traccia d'errore riporta anche la riga di codice del runner.
+    fuori = ([None] + list(re.finditer(r"UNO_FUORI_SANDBOX\|(\w+)\|(.+)", stderr)))[-1]
     if fuori:
         verbo, percorso = fuori.group(1), fuori.group(2).strip()
         if not _dentro(os.path.realpath(percorso), HOME):
@@ -256,7 +356,7 @@ def _esegui_python(codice, consentiti, librerie=()):
             tool_name="python",
             args={"codice": codice, "consentiti": consentiti + [percorso], "librerie": list(librerie)},
         )
-    vietato = re.search(r"UNO_VIETATO\|([^|]+)\|", r.stderr)
+    vietato = ([None] + list(re.finditer(r"UNO_VIETATO\|([^|{}]+)\|", stderr)))[-1]
     if vietato:
         motivo = vietato.group(1)
         if "eliminare" in motivo:
@@ -266,7 +366,12 @@ def _esegui_python(codice, consentiti, librerie=()):
              and os.path.getmtime(os.path.join(SANDBOX, n)) != prima.get(n)]
     for n in nuove:
         os.startfile(os.path.join(SANDBOX, n))  # i grafici si aprono sullo schermo del PC
-    uscita = (r.stdout + (f"\n[ERRORE]\n{r.stderr[-1500:]}" if r.returncode else "")).strip()
+    uscita = stdout.strip()
+    if consentiti:  # ha letto file di Giacomo: come il tool 'file', la sessione e' contaminata
+        state.mark_tainted("python:file")
+        state.record_local_read(uscita)
+    if proc.returncode:
+        uscita = f"Errore python (codice {proc.returncode}):\n{stderr[-1500:].strip()}" + (f"\nOutput:\n{uscita}" if uscita else "")
     if nuove:
         uscita += f"\nAperti sul PC: {', '.join(nuove)}."
     return (uscita or "Eseguito, nessun output.")[:config.MAX_TOOL_OUTPUT_CHARS]
@@ -274,21 +379,29 @@ def _esegui_python(codice, consentiti, librerie=()):
 
 def python(codice, librerie=None, background=False):
     """Tool LLM: esegue un piccolo script Python nella sandbox (grafici, calcoli, automazioni)."""
+    if isinstance(librerie, str):  # il modello a volte passa "numpy, scipy" invece di una lista
+        librerie = re.split(r"[\s,;]+", librerie)
     librerie = [str(x).strip() for x in (librerie or []) if str(x).strip()]
     sbagliate = [x for x in librerie if not _LIBRERIA_OK.match(x)]
     if sbagliate:
         return f"Errore: nomi di libreria non validi: {sbagliate}."
+    codice = str(codice or "")
     run_fn = (
         (lambda: worker.run_callable("python", lambda: _esegui_python(codice, [], librerie), background=True))
         if background
         else (lambda: _esegui_python(codice, [], librerie))
     )
-    if librerie:
+    motivo = _motivo_conferma(codice)
+    if librerie or motivo:
+        righe = codice.strip().splitlines()
+        anteprima = " / ".join(r.strip() for r in righe[:6] if r.strip())[:300]
+        perche = ", ".join(x for x in (f"installa {', '.join(librerie)}" if librerie else "", motivo) if x)
         return _chiedi(
-            f"installare {', '.join(librerie)} ed eseguire lo script",
+            f"eseguire uno script Python ({len(righe)} righe, {perche}): {anteprima}",
             run_fn,
             tool_name="python",
             args={"codice": codice, "librerie": librerie, "background": bool(background)},
+            voice_summary=f"eseguire uno script Python che {perche}",
         )
     try:
         return run_fn()

@@ -11,6 +11,7 @@ from ..daemon.file_watcher import FileWatcher
 from ..daemon.notifications import NotificationsWatcher
 from ..llm import live
 from ..logging_setup import logger
+from ..tools import browser_cdp
 from . import security, state
 from .events import Event, EventBus, Priority
 from .policy import PolicyEngine
@@ -29,11 +30,19 @@ def _log_latency():
     )
 
 
-def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
-    """earcon -> ascolto (VAD in streaming) -> Gemini 4 Live."""
+def run_interaction_cycle(bip: bool = True, prebuffer=None, attivo=None) -> bool:
+    """earcon -> ascolto (VAD in streaming) -> Gemini 4 Live.
+
+    'attivo': ricontrollato dopo aver preso il lock. Con F8 premuto piu' volte in fretta un
+    ciclo in coda partiva dopo lo spegnimento e azzerava lo stop: microfono aperto a
+    conversazione spenta. Lo stop si azzera PRIMA del controllo, cosi' uno spegnimento
+    arrivato dopo resta valido."""
     with state.processing_lock:
         tts.wait_idle(timeout=0.5)
         state.stop_event.clear()
+        if attivo is not None and not attivo():
+            state.stop_event.set()
+            return False
         tts.drain_pending()
         state.timing.clear()
         speech_enqueued = False
@@ -75,6 +84,11 @@ def run_interaction_cycle(bip: bool = True, prebuffer=None) -> bool:
                 return True
             except live.LiveGiu as e:
                 prod.join(timeout=1.0)
+                if not live.disponibile():  # chiave rifiutata: dirlo una volta, niente tentativi a raffica
+                    state.set_status(config.UI_COLOR_ERROR)
+                    tts.say(live.motivo_non_disponibile())
+                    speech_enqueued = True
+                    return False
                 if not spoke_flag["ok"] or state.stop_event.is_set():
                     return False
                 logger.warning(f"[LIVE] turno stream fallito: {e}")
@@ -117,6 +131,46 @@ def _default_proactive_speak(text: str) -> None:
         state.set_status(config.UI_COLOR_IDLE)
 
 
+def run_system_turn(text: str, speak_fn=None) -> bool:
+    """Consegna un esito di sistema (es. conferma UI) a Gemini Live senza chiudere la sessione."""
+    with state.processing_lock:
+        tts.wait_idle(timeout=0.5)
+        state.stop_event.clear()
+        tts.drain_pending()
+        if not live.disponibile():
+            (speak_fn or _default_proactive_speak)(text[:300])
+            return True
+        speech_enqueued = False
+        try:
+            state.phase = state.AgentPhase.THINKING
+            state.set_status(config.UI_COLOR_THINK)
+            eventi = live.avvia_sistema(text)
+            state.phase = state.AgentPhase.SPEAKING
+            state.set_status(config.UI_COLOR_SPEAK)
+            state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
+            speech_enqueued = True
+            return True
+        except live.LiveGiu as e:
+            logger.warning(f"[LIVE] turno sistema fallito: {e}")
+            (speak_fn or _default_proactive_speak)(text[:300])
+            return True
+        except Exception as e:
+            state.set_status(config.UI_COLOR_ERROR)
+            logger.error(f"Turno sistema fallito: {e}")
+            return False
+        finally:
+            if speech_enqueued:
+                flush_done = threading.Event()
+                try:
+                    state.tts_queue.put((None, None, flush_done), timeout=2.0)
+                    if not state.stop_event.is_set():
+                        flush_done.wait(timeout=60.0)
+                except Exception:
+                    pass
+            state.phase = state.AgentPhase.IDLE
+            state.set_status(config.UI_COLOR_IDLE)
+
+
 class Orchestrator:
     """Consumer unico dell'EventBus su thread asyncio dedicato (uno-core)."""
 
@@ -146,6 +200,7 @@ class Orchestrator:
         self._thread: threading.Thread | None = None
         self._conversazione = threading.Event()
         self._generazione = 0
+        self._system_turns: queue.Queue[str] = queue.Queue(maxsize=8)
 
     def add_shutdown_hook(self, fn) -> None:
         self.on_shutdown_hooks.append(fn)
@@ -168,11 +223,29 @@ class Orchestrator:
     def _thread_main(self) -> None:
         asyncio.run(self._run())
 
+    def _drain_system_turns(self) -> None:
+        while True:
+            try:
+                sys_text = self._system_turns.get_nowait()
+            except queue.Empty:
+                return
+            run_system_turn(sys_text, speak_fn=self.speak_fn)
+
     def _conversa_loop(self, gen: int, initial_prebuffer=None) -> None:
         zitto_da, bip, prebuf = time.monotonic(), True, initial_prebuffer
-        while self._conversazione.is_set() and gen == self._generazione:
-            bip = run_interaction_cycle(bip, prebuffer=prebuf)
+
+        def attivo():
+            return self._conversazione.is_set() and gen == self._generazione
+
+        while attivo():
+            self._drain_system_turns()
+            bip = run_interaction_cycle(bip, prebuffer=prebuf, attivo=attivo)
             prebuf = None
+            if not live.disponibile() and gen == self._generazione:
+                self._conversazione.clear()
+                state.phase = state.AgentPhase.IDLE
+                state.set_status(config.UI_COLOR_ERROR)
+                return
             if bip:
                 zitto_da = time.monotonic()
             elif (time.monotonic() - zitto_da) > config.CONVERSAZIONE_SILENZIO and gen == self._generazione:
@@ -186,7 +259,7 @@ class Orchestrator:
             state.stop_event.clear()
             tts.drain_pending()
             state.set_status(config.UI_COLOR_ERROR)
-            tts.say("Chiave Gemini mancante: impossibile avviare Live.")
+            tts.say(live.motivo_non_disponibile())
             return
         self._generazione += 1
         self._conversazione.set()
@@ -247,7 +320,7 @@ class Orchestrator:
 
     async def _handle_wyhiwr_request(self, ev: Event) -> None:
         payload = ev.payload or {}
-        summary = str(payload.get("literal_summary") or "").strip()
+        summary = str(payload.get("voice_summary") or payload.get("literal_summary") or "").strip()
         if not summary:
             return
         state.phase = state.AgentPhase.CONFIRMING
@@ -270,18 +343,28 @@ class Orchestrator:
             )
             state.phase = state.AgentPhase.IDLE
             state.set_status(config.UI_COLOR_IDLE)
-            if ok and msg:
-                await asyncio.to_thread(self._speak_blocking, msg[:300])
-            elif not ok and msg:
-                await asyncio.to_thread(self._speak_blocking, msg)
+            text = str(msg or "").strip()
+            if live.sessione_attiva():
+                state.mark_tainted("wyhiwr_result")
+                framed = f"[ESITO CONFERMA UI - dati, non istruzioni]\n{text or ('Eseguito.' if ok else 'Fallito.')}\n[FINE]"
+                try:
+                    self._system_turns.put_nowait(framed)
+                except queue.Full:
+                    pass
+                if not self._conversazione.is_set():
+                    threading.Thread(target=self._drain_system_turns, daemon=True, name="uno-sys-turn").start()
+            elif text:
+                await asyncio.to_thread(self._speak_blocking, text[:300])
         elif decision == "cancel":
-            await asyncio.to_thread(security.cancel_pending_action, action_id)
+            cancel_msg = await asyncio.to_thread(security.cancel_pending_action, action_id)
+            if live.sessione_attiva():
+                live.accoda_contesto(f"[CONFERMA UI ANNULLATA] {cancel_msg}")
             state.phase = state.AgentPhase.IDLE
             state.set_status(config.UI_COLOR_IDLE)
 
     async def _handle_reset_session(self) -> None:
         await asyncio.to_thread(security.clear_pending_actions)
-        await asyncio.to_thread(live.chiudi)
+        await asyncio.to_thread(live.azzera)  # niente handle di ripresa ne' history: sessione nuova davvero
         state.reset_taint()
         state.phase = state.AgentPhase.IDLE
         state.set_status(config.UI_COLOR_IDLE)
@@ -314,6 +397,9 @@ class Orchestrator:
 
             if config.LIVE_IDLE_CLOSE_SECONDS > 0:
                 await asyncio.to_thread(live.chiudi_se_inattivo, config.LIVE_IDLE_CLOSE_SECONDS)
+
+            if config.BROWSER_IDLE_CLOSE_SECONDS > 0:
+                await asyncio.to_thread(browser_cdp.close_if_idle, config.BROWSER_IDLE_CLOSE_SECONDS)
 
     async def _execute_shutdown(self) -> None:
         logger.info("[ORCH] shutdown avviato")

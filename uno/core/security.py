@@ -813,6 +813,8 @@ def confirm_pending_action(
             state.push_wyhiwr_ui(None)
             return False, "Hash azione modificato o non valido: operazione annullata."
         if source == "voice":
+            if state.pc_state.attivita == "bloccato":
+                return False, "Schermo bloccato: impossibile confermare a voce."
             if action.ui_only:
                 return False, "Questa operazione richiede click su Conferma nel popup (non confermabile a voce)."
             if state.turno_utente <= action.turno_creazione:

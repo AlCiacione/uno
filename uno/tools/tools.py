@@ -719,11 +719,85 @@ def _cattura_schermo():
             pass
 
 
+_DWMWA_CLOAKED = 14
+
+
+def _e_finestra_visibile_non_cloaked(hwnd: int) -> bool:
+    """True se hwnd e' visibile, non minimizzata e sul desktop virtuale attivo."""
+    from ctypes import wintypes
+
+    u32 = ctypes.windll.user32
+    h = wintypes.HWND(hwnd)
+    if not u32.IsWindowVisible(h) or u32.IsIconic(h):
+        return False
+    cloaked = ctypes.c_uint(0)
+    try:
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmGetWindowAttribute(
+            h,
+            wintypes.DWORD(_DWMWA_CLOAKED),
+            ctypes.byref(cloaked),
+            ctypes.sizeof(cloaked),
+        )
+    except Exception:
+        pass
+    return cloaked.value == 0
+
+
+def _finestre_visibili() -> list[tuple[str, str]]:
+    """Restituisce [(proc_name, title), ...] delle finestre visibili non cloaked."""
+    from ctypes import wintypes
+    import psutil
+
+    u32 = ctypes.windll.user32
+    risultati: list[tuple[str, str]] = []
+    EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lp):
+        if not _e_finestra_visibile_non_cloaked(hwnd):
+            return True
+        n = u32.GetWindowTextLengthW(wintypes.HWND(hwnd))
+        title = ""
+        if n > 0:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u32.GetWindowTextW(wintypes.HWND(hwnd), buf, n + 1)
+            title = buf.value
+        pid = wintypes.DWORD(0)
+        u32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        proc_name = ""
+        if pid.value:
+            try:
+                proc_name = psutil.Process(pid.value).name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                proc_name = ""
+        if proc_name or title:
+            risultati.append((proc_name, title))
+        return True
+
+    u32.EnumWindows(EnumWindowsProc(_cb), 0)
+    return risultati
+
+
+def _trova_finestra_privata_visibile() -> str | None:
+    """Se sullo schermo visibile c'e' un'app privata o un titolo sensibile, ritorna il motivo."""
+    from ..daemon.context_watcher import _titolo_privato
+
+    for proc_name, title in _finestre_visibili():
+        if (proc_name or "").strip().lower() in config.CONTEXT_PRIVATE_APPS or _titolo_privato(title):
+            return proc_name or "finestra sensibile"
+    return None
+
+
 def _schermo(domanda):
     """Cattura lo schermo e lo fa descrivere a DeepSeek vision; il testo torna come dato non fidato.
 
     Mandare l'immagine dentro la sessione Gemini Live non funziona (prove del 4/12:
     10 su 10 il modello diceva di non vederla o inventava), quindi la strada e' una sola."""
+    if _trova_finestra_privata_visibile():
+        return (
+            "Bloccato: sullo schermo è visibile una finestra privata o sensibile; "
+            "chiudila o minimizzala prima dello screenshot."
+        )
     try:
         jpeg_bytes = _cattura_schermo()
     except Exception as e:

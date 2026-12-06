@@ -82,6 +82,7 @@ def test_schermo_tool_uses_vision_without_thinking_and_taints_turn(monkeypatch):
         chiamate.append(kw)
         return NS(choices=[NS(message=NS(content="Un editor con del codice Python."))])
 
+    monkeypatch.setattr(tools, "_trova_finestra_privata_visibile", lambda: None)
     monkeypatch.setattr(tools, "_cattura_schermo", lambda: b"jpeg-bytes")
     monkeypatch.setattr(live, "sessione_attiva", lambda: True)  # anche con Live aperta si passa dalla visione
     monkeypatch.setattr(providers, "deepseek", NS(chat=NS(completions=NS(create=create))), raising=False)

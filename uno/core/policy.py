@@ -61,7 +61,13 @@ class PolicyEngine:
         pc = state.pc_state if pc_state is None else pc_state
         ph = state.phase if phase is None else phase
         mu = state.muted if muted is None else muted
-        return bool(pc.is_fullscreen or pc.mic_in_use_by_others or mu or ph != state.AgentPhase.IDLE)
+        return bool(
+            pc.is_fullscreen
+            or pc.mic_in_use_by_others
+            or pc.attivita == "bloccato"
+            or mu
+            or ph != state.AgentPhase.IDLE
+        )
 
     def _cooldown_ok(self, priority: int, now: float) -> bool:
         if priority <= Priority.PROACTIVE_URGENT:
@@ -86,7 +92,7 @@ class PolicyEngine:
         mu = state.muted if muted is None else muted
         urgente = int(priority) == Priority.PROACTIVE_URGENT
 
-        if mu:
+        if mu or pc.attivita == "bloccato":
             return Consegna.CODA
         if urgente:
             if pc.mic_in_use_by_others:
@@ -161,7 +167,7 @@ class PolicyEngine:
             v = self._deferred.pop(k)
             logger.info(f"[POLICY] avviso scaduto ({v.key}): {v.text[:80]}")
 
-        if mu or ph != state.AgentPhase.IDLE or pc.mic_in_use_by_others:
+        if mu or pc.attivita == "bloccato" or ph != state.AgentPhase.IDLE or pc.mic_in_use_by_others:
             self._dnd_free_since = None
             return None
 
@@ -211,9 +217,13 @@ class PolicyEngine:
         pc_state: state.PCState | None = None,
         phase: state.AgentPhase | None = None,
         muted: bool | None = None,
+        *,
+        forza: bool = False,
     ) -> str | None:
         now = time.monotonic() if now is None else now
-        res = self.peek_deferred_ready(now=now, pc_state=pc_state, phase=phase, muted=muted)
+        res = self.peek_deferred_ready(
+            now=now, pc_state=pc_state, phase=phase, muted=muted, forza=forza
+        )
         if res is None:
             return None
         items, summary, _ = res

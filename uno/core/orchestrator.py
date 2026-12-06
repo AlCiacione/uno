@@ -575,6 +575,23 @@ class Orchestrator:
         if not spoken:
             self.policy.defer(ev)
 
+    async def _handle_context_transition(self, kind: str) -> None:
+        if self._proactive_lock is None:
+            self._proactive_lock = asyncio.Lock()
+        async with self._proactive_lock:
+            res = self.policy.peek_deferred_ready(forza=True)
+            if res is None:
+                return
+            items, summary, max_prio = res
+            text = (
+                f"Bentornato. {summary}"
+                if kind in ("utente_tornato", "schermo_sbloccato") and not summary.startswith("Bentornato")
+                else summary
+            )
+            spoken = await asyncio.to_thread(self._try_speak_proactive, text, max_prio)
+            if spoken:
+                self.policy.commit_deferred(items, record=True)
+
     async def _maintenance_loop(self) -> None:
         assert self._stop_async is not None
         while not self._stop_async.is_set():
@@ -648,6 +665,8 @@ class Orchestrator:
                     self._handle_barge_in(ev)
                 elif ev.kind in ("proactive_notice", "worker_result"):
                     self._lancia(self._handle_proactive(ev))
+                elif ev.kind in ("utente_tornato", "fine_fullscreen", "fine_chiamata", "schermo_sbloccato"):
+                    self._lancia(self._handle_context_transition(ev.kind))
                 elif ev.kind == "wyhiwr_request":
                     self._lancia(self._handle_wyhiwr_request(ev))
                 elif ev.kind == "wyhiwr_decision":

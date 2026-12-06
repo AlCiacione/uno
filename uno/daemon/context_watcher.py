@@ -5,6 +5,7 @@ import ctypes
 from ctypes import wintypes
 import functools
 import os
+import re
 import shutil
 import sys
 import time
@@ -38,7 +39,15 @@ class _MONITORINFO(ctypes.Structure):
     ]
 
 
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwTime", wintypes.DWORD),
+    ]
+
+
 _user32 = ctypes.windll.user32
+_kernel32 = ctypes.windll.kernel32
 
 _user32.GetForegroundWindow.argtypes = []
 _user32.GetForegroundWindow.restype = wintypes.HWND
@@ -50,13 +59,27 @@ _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _user32.MonitorFromWindow.restype = ctypes.c_void_p
 _user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
 _user32.GetMonitorInfoW.restype = wintypes.BOOL
+_user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+_user32.GetWindowTextLengthW.restype = ctypes.c_int
+_user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+_user32.GetWindowTextW.restype = ctypes.c_int
+_user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+_user32.GetLastInputInfo.restype = wintypes.BOOL
+_user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_user32.OpenInputDesktop.restype = ctypes.c_void_p
+_user32.CloseDesktop.argtypes = [ctypes.c_void_p]
+_user32.CloseDesktop.restype = wintypes.BOOL
+_kernel32.GetTickCount.argtypes = []
+_kernel32.GetTickCount.restype = wintypes.DWORD
+
+_CONSENT_RE = re.compile(r"\bconsent\b")
 
 
-def _is_foreground_fullscreen() -> bool:
-    """True se la finestra in primo piano (shell esclusa) copre tutto il monitor."""
+def _finestra_attiva() -> tuple[int, str, str, bool]:
+    """Restituisce (hwnd, proc_name, raw_title_in_ram, is_fullscreen)."""
     hwnd = _user32.GetForegroundWindow()
     if not hwnd:
-        return False
+        return 0, "", "", False
 
     pid = wintypes.DWORD(0)
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -66,6 +89,13 @@ def _is_foreground_fullscreen() -> bool:
             proc_name = psutil.Process(pid.value).name()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             proc_name = ""
+
+    raw_title = ""
+    length = _user32.GetWindowTextLengthW(hwnd)
+    if length > 0:
+        buf = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buf, length + 1)
+        raw_title = buf.value
 
     is_fs = False
     if proc_name.lower() not in _SHELL_PROCESSES:
@@ -85,7 +115,101 @@ def _is_foreground_fullscreen() -> bool:
                     ):
                         is_fs = True
 
-    return is_fs
+    return int(hwnd), proc_name, raw_title, is_fs
+
+
+def _is_foreground_fullscreen() -> bool:
+    """True se la finestra in primo piano (shell esclusa) copre tutto il monitor."""
+    return _finestra_attiva()[3]
+
+
+_default_is_foreground_fullscreen = _is_foreground_fullscreen
+
+
+def _inattivo_secondi() -> float:
+    """Secondi dall'ultimo input utente, sicuro sul wraparound 32-bit di GetTickCount."""
+    lii = _LASTINPUTINFO()
+    lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+    if not _user32.GetLastInputInfo(ctypes.byref(lii)):
+        return 0.0
+    tick = int(_kernel32.GetTickCount())
+    return float(((tick - int(lii.dwTime)) & 0xFFFFFFFF) / 1000.0)
+
+
+def _schermo_bloccato(proc_name: str = "") -> bool:
+    """True se la sessione Windows e' bloccata (chiude sempre l'handle OpenInputDesktop)."""
+    if proc_name.lower() == "lockapp.exe":
+        return True
+    hdesk = _user32.OpenInputDesktop(0, False, 0x0001)
+    if not hdesk:
+        return True
+    try:
+        return False
+    finally:
+        _user32.CloseDesktop(hdesk)
+
+
+def _pulisci_titolo(titolo: str) -> str:
+    """Rimuove delimitatori e caratteri di controllo; limita a 60 caratteri."""
+    pulito = "".join(
+        " " if ord(c) < 32 or ord(c) == 127 or c in "[]{}<>" else c
+        for c in (titolo or "")
+    )
+    return " ".join(pulito.split())[:60].strip()
+
+
+def _titolo_privato(titolo: str) -> bool:
+    """True se il titolo contiene indicatori sensibili/bancari/UAC."""
+    low = (titolo or "").lower()
+    if any(w in low for w in config.CONTEXT_PRIVATE_TITLE_WORDS):
+        return True
+    return bool(_CONSENT_RE.search(low))
+
+
+def _sanitizza_finestra(proc_name: str, raw_title: str) -> tuple[str, str]:
+    """Filtra app/titoli sensibili: i browser non espongono mai il titolo fuori da questa funzione."""
+    proc_low = (proc_name or "").strip().lower()
+    if proc_low in config.CONTEXT_PRIVATE_APPS or _titolo_privato(raw_title):
+        return "[privata]", ""
+    app = proc_low[:-4] if proc_low.endswith(".exe") else proc_low
+    titolo = _pulisci_titolo(raw_title) if proc_low in config.CONTEXT_TITLE_APPS else ""
+    return app, titolo
+
+
+def _classifica_attivita(
+    *,
+    bloccato: bool,
+    mic_in_use_by_others: bool,
+    is_fullscreen: bool,
+    proc_name: str,
+    inattivo_s: float,
+) -> str:
+    if bloccato:
+        return "bloccato"
+    if mic_in_use_by_others:
+        return "chiamata"
+    proc_low = (proc_name or "").strip().lower()
+    if is_fullscreen and proc_low not in config.CONTEXT_MEDIA_APPS:
+        return "gioco"
+    if proc_low in config.CONTEXT_MEDIA_APPS:
+        return "media"
+    if inattivo_s > config.CONTEXT_ABSENT_SECONDS:
+        return "assente"
+    return "lavoro"
+
+
+def contesto_breve(pc: state.PCState | None = None) -> str:
+    """Una riga sintetica (~15-30 token) per Gemini Live, mai esposta se non inizializzata."""
+    pc = state.pc_state if pc is None else pc
+    if not pc.app_attiva and pc.updated_at <= 0:
+        return ""
+    app_str = f"{pc.app_attiva} ({pc.titolo_attivo})" if pc.titolo_attivo else (pc.app_attiva or "n/d")
+    parts = [f"app: {app_str}", f"attività: {pc.attivita}"]
+    if pc.inattivo_s >= 60:
+        parts.append(f"inattivo da {int(pc.inattivo_s // 60)} min")
+    if pc.cpu_pct >= 80:
+        parts.append(f"CPU {int(round(pc.cpu_pct))}%")
+    return "[CONTESTO PC] " + " · ".join(parts)
 
 
 @functools.lru_cache(maxsize=1)
@@ -236,16 +360,38 @@ def _is_mic_in_use_by_others() -> bool:
 
 def snapshot_pc_state() -> state.PCState:
     """Raccoglie uno snapshot locale sincrono dello stato del PC (0 token)."""
+    _hwnd, proc_name, raw_title, fs_win = _finestra_attiva()
+    is_fs = (
+        _is_foreground_fullscreen()
+        if _is_foreground_fullscreen is not _default_is_foreground_fullscreen
+        else fs_win
+    )
+    mic_others = _is_mic_in_use_by_others()
+    inattivo = _inattivo_secondi()
+    bloccato = _schermo_bloccato(proc_name)
+    app_attiva, titolo_attivo = _sanitizza_finestra(proc_name, raw_title)
+    attivita = _classifica_attivita(
+        bloccato=bloccato,
+        mic_in_use_by_others=mic_others,
+        is_fullscreen=is_fs,
+        proc_name=proc_name,
+        inattivo_s=inattivo,
+    )
     return state.PCState(
-        is_fullscreen=_is_foreground_fullscreen(),
-        mic_in_use_by_others=_is_mic_in_use_by_others(),
+        is_fullscreen=is_fs,
+        mic_in_use_by_others=mic_others,
         ram_pct=float(psutil.virtual_memory().percent),
         updated_at=time.monotonic(),
+        cpu_pct=float(psutil.cpu_percent(interval=None)),
+        app_attiva=app_attiva,
+        titolo_attivo=titolo_attivo,
+        inattivo_s=inattivo,
+        attivita=attivita,
     )
 
 
 class ContextWatcher:
-    """Polla localmente il contesto del PC e segnala anomalie sostenute."""
+    """Polla localmente il contesto del PC, transizioni e processi lunghi."""
 
     def __init__(self, bus, poll_seconds: float = config.CONTEXT_POLL_SECONDS):
         self.bus = bus
@@ -254,6 +400,12 @@ class ContextWatcher:
         self._disk_low_since: float | None = None
         self._ram_alerted = False
         self._disk_alerted = False
+        self._prev_pc: state.PCState | None = None
+        self._max_inattivo_assenza = 0.0
+        self._wer_dir = r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive"
+        self._wer_known: set[str] | None = None
+        self._long_last_check = 0.0
+        self._tracked_procs: dict[tuple[int, float], tuple[str, float]] = {}
 
     def _check_anomalies(self, pc: state.PCState, now: float) -> list[tuple[str, str]]:
         alerts: list[tuple[str, str]] = []
@@ -285,15 +437,115 @@ class ContextWatcher:
 
         return alerts
 
+    def _check_transitions(self, pc: state.PCState) -> list[str]:
+        """Ritorna gli eventi di transizione emessi al cambio di stato."""
+        prev = self._prev_pc
+        self._prev_pc = pc
+        if pc.attivita == "assente" or pc.inattivo_s > 0:
+            if pc.inattivo_s >= config.CONTEXT_RETURN_MIN_ABSENT_SECONDS or pc.attivita == "assente":
+                self._max_inattivo_assenza = max(self._max_inattivo_assenza, pc.inattivo_s)
+        if prev is None:
+            return []
+
+        events: list[str] = []
+        if prev.attivita == "bloccato" and pc.attivita != "bloccato":
+            events.append("schermo_sbloccato")
+            self._max_inattivo_assenza = 0.0
+        elif pc.attivita not in ("assente", "bloccato") and pc.inattivo_s < 10.0:
+            if self._max_inattivo_assenza >= config.CONTEXT_RETURN_MIN_ABSENT_SECONDS:
+                events.append("utente_tornato")
+            self._max_inattivo_assenza = 0.0
+
+        if prev.is_fullscreen and not pc.is_fullscreen:
+            events.append("fine_fullscreen")
+        if prev.mic_in_use_by_others and not pc.mic_in_use_by_others:
+            events.append("fine_chiamata")
+        return events
+
+    def _list_wer_reports(self) -> set[str]:
+        """Elenca solo nomi cartella AppCrash_/AppHang_ in WER (mai legge Report.wer)."""
+        try:
+            entries = os.listdir(self._wer_dir)
+        except OSError:
+            return set()
+        return {e for e in entries if e.startswith(("AppCrash_", "AppHang_"))}
+
+    def _check_long_processes(self, now: float) -> list[tuple[str, str]]:
+        """Controllo throttled (10 s) su processi lunghi in config.LONG_PROCESS_WATCH."""
+        if (
+            self._long_last_check > 0.0
+            and (now - self._long_last_check) < config.LONG_PROCESS_POLL_SECONDS
+        ):
+            return []
+        self._long_last_check = now
+        if self._wer_known is None:
+            self._wer_known = self._list_wer_reports()
+
+        watch = {n.lower() for n in config.LONG_PROCESS_WATCH}
+        correnti: dict[tuple[int, float], str] = {}
+        try:
+            for proc in psutil.process_iter(["pid", "name", "create_time"]):
+                info = getattr(proc, "info", {}) or {}
+                nome = str(info.get("name") or "").lower()
+                if nome not in watch:
+                    continue
+                pid = info.get("pid")
+                ct = info.get("create_time")
+                if pid is not None and ct is not None:
+                    correnti[(int(pid), float(ct))] = nome
+        except Exception as e:
+            logger.debug(f"[CONTEXT] scan processi lunghi fallito: {e}")
+            return []
+
+        for key, nome in correnti.items():
+            if key not in self._tracked_procs:
+                self._tracked_procs[key] = (nome, now)
+
+        scomparsi = [k for k in list(self._tracked_procs) if k not in correnti]
+        alerts: list[tuple[str, str]] = []
+        if scomparsi:
+            wer_ora = self._list_wer_reports()
+            nuovi_wer = wer_ora - self._wer_known
+            self._wer_known = wer_ora
+            for key in scomparsi:
+                nome, first_seen = self._tracked_procs.pop(key)
+                dur = now - first_seen
+                if dur < config.LONG_PROCESS_MIN_SECONDS:
+                    continue
+                stem = nome[:-4] if nome.endswith(".exe") else nome
+                label = stem.capitalize()
+                if any(stem in entry.lower() for entry in nuovi_wer):
+                    msg = f"{label} si è chiuso, forse in modo anomalo."
+                elif dur >= 90:
+                    msg = f"{label} ha finito dopo {int(round(dur / 60))} minuti."
+                else:
+                    msg = f"{label} ha finito dopo {int(round(dur))} secondi."
+                alerts.append((f"long_proc:{stem}:{key[0]}", msg))
+        return alerts
+
     async def run(self, stop_event: asyncio.Event) -> None:
         logger.info("[DAEMON] ContextWatcher avviato")
         while not stop_event.is_set():
             try:
                 pc = await asyncio.to_thread(snapshot_pc_state)
                 state.pc_state = pc
+                for kind in self._check_transitions(pc):
+                    await self.bus.emit(
+                        Priority.SYSTEM,
+                        kind,
+                        {},
+                        source="context_watcher",
+                    )
                 for key, text in self._check_anomalies(pc, pc.updated_at):
                     await self.bus.emit(
                         Priority.PROACTIVE_INFO,
+                        "proactive_notice",
+                        {"text": text, "key": key},
+                        source="context_watcher",
+                    )
+                for key, text in await asyncio.to_thread(self._check_long_processes, pc.updated_at):
+                    await self.bus.emit(
+                        Priority.PROACTIVE_URGENT,
                         "proactive_notice",
                         {"text": text, "key": key},
                         source="context_watcher",

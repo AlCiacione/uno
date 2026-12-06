@@ -43,6 +43,8 @@ def _reset_module_states() -> None:
     live._quota_fino_a = 0.0
     live._sessione_aperta_a = 0.0
     live._sessione_token = 0
+    live._ultimo_contesto_inviato = None
+    state.pc_state = state.PCState()
     costi.reset_for_tests()
     tts._sapi_latched = False
     tts._last_out_cb_ts = 0.0

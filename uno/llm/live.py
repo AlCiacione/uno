@@ -90,6 +90,35 @@ _chiave_errata = False
 _quota_fino_a = 0.0
 _sessione_aperta_a = 0.0
 _sessione_token = 0
+_ultimo_contesto_inviato: str | None = None
+
+
+def _contesto_pc_se_cambiato() -> str:
+    """Ritorna '[CONTESTO PC] ...' solo se abilitato, popolato e diverso dall'ultimo inviato."""
+    global _ultimo_contesto_inviato
+    if not config.CONTEXT_TO_LIVE:
+        return ""
+    from ..daemon.context_watcher import contesto_breve
+
+    riga = contesto_breve(state.pc_state)
+    if not riga or riga == _ultimo_contesto_inviato:
+        return ""
+    _ultimo_contesto_inviato = riga
+    return riga
+
+
+def _componi_meta_turno(sistema: bool = False) -> str:
+    """Compone il blocco metadati del turno (contesto PC se cambiato, coda live, timestamp)."""
+    parts = []
+    if not sistema:
+        pc_ctx = _contesto_pc_se_cambiato()
+        if pc_ctx:
+            parts.append(pc_ctx)
+    extra_ctx = _consuma_contesto()
+    if extra_ctx:
+        parts.append(extra_ctx)
+    parts.append(_quando())
+    return "\n".join(parts)
 
 
 def disponibile():
@@ -233,9 +262,10 @@ async def _apri():
 async def _chiudi(dimentica=False):
     """Chiude la sessione; con dimentica=True scarta anche l'handle di ripresa, cosi' la
     prossima sessione e' nuova davvero (dopo un'interruzione o un reset)."""
-    global _sessione, _apertura, _resume_handle, _sessione_aperta_a, _sessione_token
+    global _sessione, _apertura, _resume_handle, _sessione_aperta_a, _sessione_token, _ultimo_contesto_inviato
     a = _apertura
     _sessione = _apertura = None
+    _ultimo_contesto_inviato = None
     if dimentica:
         _resume_handle = None
     if _sessione_aperta_a > 0:
@@ -277,8 +307,7 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                 if sistema:
                     state.mark_tainted("wyhiwr_result")
                 if chunk_queue is None:
-                    extra_ctx = _consuma_contesto()
-                    meta_quando = f"{extra_ctx}\n{_quando()}" if extra_ctx else _quando()
+                    meta_quando = _componi_meta_turno(sistema=sistema)
                     await _sessione.send_client_content(
                         turns=[{"role": "user", "parts": [{"text": f"{testo}\n{meta_quando}"}]}], turn_complete=True)
                 break
@@ -310,8 +339,7 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                     if len(pcm) == 0 or _sessione is None:
                         continue
                     if not avviato.is_set():
-                        extra_ctx = _consuma_contesto()
-                        meta_quando = f"{extra_ctx}\n{_quando()}" if extra_ctx else _quando()
+                        meta_quando = _componi_meta_turno(sistema=sistema)
                         await _sessione.send_client_content(
                             turns=[{"role": "user", "parts": [{"text": meta_quando}]}], turn_complete=False)
                         await _sessione.send_realtime_input(activity_start={})

@@ -19,6 +19,22 @@ class PCState:
     mic_in_use_by_others: bool = False
     ram_pct: float = 0.0
     updated_at: float = 0.0
+    cpu_pct: float = 0.0
+    app_attiva: str = ""
+    titolo_attivo: str = ""
+    inattivo_s: float = 0.0
+    attivita: str = "lavoro"
+
+    def __repr__(self) -> str:
+        titolo = "<redacted>" if self.titolo_attivo else ""
+        return (
+            f"PCState(is_fullscreen={self.is_fullscreen!r}, "
+            f"mic_in_use_by_others={self.mic_in_use_by_others!r}, "
+            f"ram_pct={self.ram_pct!r}, cpu_pct={self.cpu_pct!r}, "
+            f"app_attiva={self.app_attiva!r}, titolo_attivo={titolo!r}, "
+            f"inattivo_s={self.inattivo_s!r}, attivita={self.attivita!r}, "
+            f"updated_at={self.updated_at!r})"
+        )
 
 
 # --- Flag ed eventi di controllo ---

@@ -36,3 +36,14 @@ android/.gradle/
 android/.kotlin/
 android/build/
 android/app/build/
+
+# Dati audio per addestrare la wake-word (voce personale, centinaia di MB): restano solo in locale
+training_wakeword/positivi_miei/
+training_wakeword/positivi_tts/
+training_wakeword/negativi_miei/
+training_wakeword/negativi_tts/
+training_wakeword/registrazioni_intere/
+training_wakeword/dati_generici/
+training_wakeword/*.rar
+training_wakeword/*.zip
+training_wakeword/ehi_uno.onnx

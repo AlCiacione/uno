@@ -164,10 +164,12 @@ AEC_ENABLED = True
 AEC_DELAY_OFFSET_MS = 0
 WAKEWORD_ENABLED = True
 WAKEWORD_MODELS_DIR = os.path.join(BASE_DIR, "audio", "models")
-WAKEWORD_MODEL_PATH = os.path.join(WAKEWORD_MODELS_DIR, "hey_jarvis_v0.1.onnx")
-# 0,5 ignorava quasi sempre "Hey Jarvis" detto all'italiana; 0,35 recupera poco (prove del 5/12:
-# 5 su 20 con voci italiane, 0 falsi su 48 frasi). Il rimedio vero e' un modello addestrato sulla pronuncia italiana.
-WAKEWORD_THRESHOLD = 0.35
+# "Ehi Uno" addestrato su Colab (6/12). Riserve nella stessa cartella: ehi_uno_riserva.onnx e hey_jarvis_v0.1.onnx
+# (per Hey Jarvis la soglia era 0,35).
+WAKEWORD_MODEL_PATH = os.path.join(WAKEWORD_MODELS_DIR, "ehi_uno.onnx")
+# Prove del 6/12 sulle clip di training_wakeword/: a 0,7 riconosce il 76% dei tuoi "ehi uno" (78% a 0,5) e scatta
+# sul 20% dei negativi tuoi, frasi simili scelte apposta (29% a 0,5). "Ehi Juno" lo attiva sempre.
+WAKEWORD_THRESHOLD = 0.7
 WAKEWORD_COOLDOWN_SECONDS = 2.0
 BARGE_IN_ENABLED = True
 BARGE_IN_VAD_THRESHOLD = 0.75

@@ -31,6 +31,8 @@ tts_queue = queue.Queue(maxsize=3)    # frasi in attesa di riproduzione (formato
 
 # --- Stato UI e metriche del ciclo corrente ---
 muted = False                         # menu UI: silenzia voce e suoni
+mic_off = False                       # menu/hotkey/tool: microfono spento (stream resta aperto)
+mic_assente = False                   # True se all'avvio o dopo scollegamento manca il microfono
 mic_level = 0.0                       # RMS dell'ultimo blocco microfono (pallino pulsante)
 tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodotto
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)

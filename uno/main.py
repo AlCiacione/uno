@@ -60,8 +60,8 @@ def main():
         return
 
     _log_avvio()
-    vad.start_audio_stream()
-    tts.start_worker()
+    mic_ok = vad.start_audio_stream()
+    out_ok = tts.start_worker()
 
     # Nota UNO 3.0: nessuna chiamata a live.prepara() all'avvio (0 token a riposo).
     orch = Orchestrator()
@@ -69,13 +69,19 @@ def main():
     orch.start()
     tools.carica_promemoria()
 
-    earcon.play("avvio")
+    if out_ok:
+        earcon.play("avvio")
+    if not mic_ok:
+        tts.say("Non trovo il microfono, riprovo.")
     listener = keyboard.GlobalHotKeys({
         config.HOTKEY_PRIMARY: lambda: orch.bus.emit_threadsafe(
             Priority.USER_VOICE, "hotkey_toggle", source="hotkey"
         ),
         config.HOTKEY_SECONDARY: lambda: orch.bus.emit_threadsafe(
             Priority.USER_VOICE, "hotkey_toggle", source="hotkey"
+        ),
+        config.HOTKEY_MIC_TOGGLE: lambda: orch.bus.emit_threadsafe(
+            Priority.USER_VOICE, "mic_toggle", source="hotkey"
         ),
     })
     listener.start()

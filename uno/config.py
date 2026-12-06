@@ -134,8 +134,12 @@ PYTHON_LIBRERIE_BASE = ["numpy", "matplotlib"]
 # --- Hotkey e UI ---
 HOTKEY_PRIMARY = '<ctrl>+<alt>+<space>'
 HOTKEY_SECONDARY = '<f8>'
+HOTKEY_MIC_TOGGLE = '<ctrl>+<alt>+m'
 # Conversazione fluida: F8 accende/spegne; senza parole per tanto si spegne da sola.
 CONVERSAZIONE_SILENZIO = 60
+CLOSE_CONVERSATION_PHRASES = frozenset({
+    "basta così", "basta cosi", "a dopo", "ok grazie basta", "grazie basta", "chiudi", "stop",
+})
 
 UI_COLOR_IDLE = "#333333"
 UI_COLOR_LISTEN = "#00FF00"
@@ -167,14 +171,24 @@ WAKEWORD_MODELS_DIR = os.path.join(BASE_DIR, "audio", "models")
 # "Ehi Uno" addestrato su Colab (6/12). Riserve nella stessa cartella: ehi_uno_riserva.onnx e hey_jarvis_v0.1.onnx
 # (per Hey Jarvis la soglia era 0,35).
 WAKEWORD_MODEL_PATH = os.path.join(WAKEWORD_MODELS_DIR, "ehi_uno.onnx")
-# Prove del 6/12 sulle clip di training_wakeword/: a 0,7 riconosce il 76% dei tuoi "ehi uno" (78% a 0,5) e scatta
-# sul 20% dei negativi tuoi, frasi simili scelte apposta (29% a 0,5). "Ehi Juno" lo attiva sempre.
-WAKEWORD_THRESHOLD = 0.7
+# Prove del 6/12. Clip di training_wakeword/: riconosce il 70% dei tuoi "ehi uno" a 0,8 (75% a 0,7, 64% a 0,9).
+# 15,3 h di TV/podcast/film italiani: 3,9 falsi avvii/ora a 0,8 (5,2 a 0,7; 2,2 a 0,9); la riserva fa 7,7 a 0,7.
+# "Ehi Juno" lo attiva sempre. Due modelli Colab successivi (piu' pesi ai negativi) erano peggiori a parita' di falsi avvii.
+WAKEWORD_THRESHOLD = 0.8
 WAKEWORD_COOLDOWN_SECONDS = 2.0
+WAKEWORD_POST_SPEAK_COOLDOWN_S = 1.0
+WAKEWORD_POST_SPEAK_BOOST = 0.15
+PREFERENZE_FILE = os.path.join(DATA_DIR, "preferenze.json")
+AUDIO_INPUT_DEVICE = ""
+AUDIO_OUTPUT_DEVICE = ""
 BARGE_IN_ENABLED = True
 BARGE_IN_VAD_THRESHOLD = 0.75
 BARGE_IN_MIN_FRAMES = 4
-BARGE_IN_PREBUFFER_MS = 300
+BARGE_IN_PREBUFFER_MS = 600
+BARGE_IN_MIN_RMS = 0.005
+BARGE_IN_WARMUP_SECONDS = 0.0
+BARGE_IN_HANGOVER_DIPS = 0
+POST_BARGE_IN_SILENCE_DURATION = 0.8
 
 # --- UNO 3.0: Sicurezza, WYHIWR, Shell 3-Tier, Reader, Worker (Fase 3) ---
 CONFERMA_WYHIWR_TTL = 60

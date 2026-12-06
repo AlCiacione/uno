@@ -241,3 +241,21 @@ def test_audio_callback_queues_nonblocking_and_proc_loop_processes(monkeypatch):
     finally:
         vad._proc_stop.set()
         t.join(timeout=1.0)
+
+
+async def test_barge_in_ignores_near_silent_frames(monkeypatch):
+    bus = EventBus(asyncio.get_running_loop())
+    state.event_bus = bus
+    state.phase = state.AgentPhase.SPEAKING
+    state.stop_event.clear()
+    vad._barge_reset()
+
+    monkeypatch.setattr(vad, "_barge_vad_score", lambda _blk: 0.95)
+    monkeypatch.setattr(vad.aec, "process_capture_16k", lambda f, adc_time=None: f)
+
+    quiet_frame = np.full(160, 20, dtype=np.int16)  # RMS ~0.0006 < BARGE_IN_MIN_RMS
+    for _ in range(20):
+        vad.process_input_frame(quiet_frame)
+
+    assert not state.stop_event.is_set()
+    assert bus.qsize() == 0

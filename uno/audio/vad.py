@@ -1,5 +1,6 @@
 """Cattura microfono 10 ms -> WebRTC AEC -> Silero VAD / Barge-In / Wake-Word / Streaming."""
 from collections import deque
+import json
 import os
 import queue
 import threading
@@ -52,10 +53,70 @@ _ascolto, _barge = _Silero(), _Silero()
 _vad_reset, _vad_score, _barge_vad_score = _ascolto.reset, _ascolto.score, _barge.score
 _barge_buf = np.zeros(0, dtype=np.float32)
 _barge_hits = 0
+_barge_dips = 0
+_last_phase = state.AgentPhase.IDLE
+_speaking_started_at = 0.0
+_speaking_ended_at = 0.0
 
 _cap_buf = np.zeros(0, dtype=np.float32)
 _prebuffer = deque(maxlen=max(1, config.BARGE_IN_PREBUFFER_MS // 10))
 _wakeword: WakeWordDetector | None = None
+_PREF_LOCK = threading.Lock()
+_audio_lock = threading.RLock()
+_last_cb_ts = 0.0
+_reopen_backoff_until = 0.0
+_reopen_failures = 0
+
+
+def carica_preferenze() -> dict:
+    """Legge preferenze.json (dispositivi audio e offset AEC per dispositivo)."""
+    with _PREF_LOCK:
+        if not os.path.exists(config.PREFERENZE_FILE):
+            return {}
+        try:
+            with open(config.PREFERENZE_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            logger.warning(f"[AUDIO] preferenze.json illeggibile ({e}): uso default")
+            return {}
+
+
+def salva_preferenze(prefs: dict) -> None:
+    """Salva preferenze.json in modo atomico."""
+    with _PREF_LOCK:
+        parent = os.path.dirname(config.PREFERENZE_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = config.PREFERENZE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(prefs, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, config.PREFERENZE_FILE)
+
+
+def elenca_microfoni() -> list[tuple[int, str]]:
+    """Restituisce [(indice, nome), ...] per i dispositivi di ingresso disponibili."""
+    try:
+        devs = sd.query_devices()
+    except Exception:
+        return []
+    return [
+        (int(d.get("index", i)), str(d.get("name", "")))
+        for i, d in enumerate(devs)
+        if (d.get("max_input_channels") or 0) > 0
+    ]
+
+
+def _applica_aec_dispositivo(dev_name: str, prefs: dict | None = None) -> None:
+    """Applica l'offset AEC salvato per `dev_name` se presente in preferenze.json."""
+    if not dev_name:
+        return
+    p = prefs if prefs is not None else carica_preferenze()
+    offsets = p.get("aec_offsets") or {}
+    if dev_name in offsets and isinstance(offsets[dev_name], (int, float)):
+        config.AEC_DELAY_OFFSET_MS = int(offsets[dev_name])
 
 # Dopo un barge-in il nuovo ascolto parte con qualche centinaio di ms di ritardo (fine
 # del ciclo vecchio, nuovo thread): in quel buco la domanda andava persa. Qui si
@@ -73,10 +134,11 @@ _proc_thread: threading.Thread | None = None
 
 def _barge_reset():
     """Azzera stato del rilevatore barge-in post-AEC."""
-    global _barge_buf, _barge_hits
+    global _barge_buf, _barge_hits, _barge_dips
     _barge.reset()
     _barge_buf = np.zeros(0, dtype=np.float32)
     _barge_hits = 0
+    _barge_dips = 0
 
 
 def get_wakeword_detector() -> WakeWordDetector | None:
@@ -88,7 +150,32 @@ def get_wakeword_detector() -> WakeWordDetector | None:
 
 def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None) -> np.ndarray:
     """Pipeline 10 ms: raw -> WebRTC AEC -> prebuffer -> audio_queue / barge-in / wake-word."""
-    global _cap_buf, _barge_buf, _barge_hits, _barge_coda
+    global _cap_buf, _barge_buf, _barge_hits, _barge_dips, _barge_coda
+    global _last_phase, _speaking_started_at, _speaking_ended_at
+
+    cur_phase = state.phase
+    now = time.monotonic()
+    if cur_phase != _last_phase:
+        if cur_phase == state.AgentPhase.SPEAKING:
+            _speaking_started_at = now
+        elif _last_phase == state.AgentPhase.SPEAKING:
+            _speaking_ended_at = now
+            _barge_reset()
+        if cur_phase == state.AgentPhase.IDLE:
+            _barge_reset()
+            det = get_wakeword_detector()
+            if det is not None and hasattr(det, "reset"):
+                det.reset()
+        _last_phase = cur_phase
+
+    if state.mic_off:
+        state.mic_level = 0.0
+        _cap_buf = np.zeros(0, dtype=np.float32)
+        _prebuffer.clear()
+        _barge_reset()
+        with _coda_lock:
+            _barge_coda = None
+        return np.zeros(len(raw_160_int16), dtype=np.int16)
 
     clean_160 = aec.process_capture_16k(raw_160_int16, adc_time=adc_time)
     clean_f32 = clean_160.astype(np.float32) / 32768.0
@@ -108,13 +195,20 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
     else:
         _cap_buf = np.zeros(0, dtype=np.float32)
 
-    if config.BARGE_IN_ENABLED and state.phase == state.AgentPhase.SPEAKING and not state.stop_event.is_set():
+    barge_in_attivo = (
+        config.BARGE_IN_ENABLED
+        and cur_phase == state.AgentPhase.SPEAKING
+        and not state.stop_event.is_set()
+        and (now - _speaking_started_at) >= config.BARGE_IN_WARMUP_SECONDS
+    )
+    if barge_in_attivo:
         _barge_buf = np.concatenate([_barge_buf, clean_f32])
         while len(_barge_buf) >= 512:
             blk = _barge_buf[:512]
             _barge_buf = _barge_buf[512:]
-            if _barge_vad_score(blk) >= config.BARGE_IN_VAD_THRESHOLD:
+            if float(np.sqrt(np.mean(blk * blk))) >= config.BARGE_IN_MIN_RMS and _barge_vad_score(blk) >= config.BARGE_IN_VAD_THRESHOLD:
                 _barge_hits += 1
+                _barge_dips = 0
                 if _barge_hits >= config.BARGE_IN_MIN_FRAMES:
                     metrica(
                         "barge_in",
@@ -137,29 +231,47 @@ def process_input_frame(raw_160_int16: np.ndarray, adc_time: float | None = None
                         )
                     break
             else:
-                _barge_hits = 0
-    elif _barge_hits or len(_barge_buf):
+                _barge_dips += 1
+                if _barge_dips > config.BARGE_IN_HANGOVER_DIPS:
+                    _barge_hits = 0
+                    _barge_dips = 0
+    elif _barge_hits or _barge_dips or len(_barge_buf):
         _barge_reset()
 
-    if config.WAKEWORD_ENABLED and state.phase == state.AgentPhase.IDLE:
+    if config.WAKEWORD_ENABLED and cur_phase == state.AgentPhase.IDLE:
         det = get_wakeword_detector()
-        if det is not None and det.available and det.detect(clean_160):
-            metrica("wakeword", source="wakeword")
-            with _coda_lock:
-                _barge_coda = []
-            if state.event_bus is not None:
-                state.event_bus.emit_threadsafe(
-                    Priority.USER_VOICE,
-                    "wakeword_triggered",
-                    {"da_wakeword": True},
-                    source="wakeword",
-                )
+        if det is not None and getattr(det, "available", False):
+            thr_override = None
+            thr = getattr(det, "threshold", None)
+            if (
+                isinstance(thr, (int, float))
+                and _speaking_ended_at > 0.0
+                and (now - _speaking_ended_at) < config.WAKEWORD_POST_SPEAK_COOLDOWN_S
+            ):
+                thr_override = min(0.99, float(thr) + config.WAKEWORD_POST_SPEAK_BOOST)
+            try:
+                triggered = det.detect(clean_160, threshold_override=thr_override) if thr_override is not None else det.detect(clean_160)
+            except TypeError:
+                triggered = det.detect(clean_160)
+            if triggered:
+                metrica("wakeword", source="wakeword")
+                with _coda_lock:
+                    _barge_coda = []
+                if state.event_bus is not None:
+                    state.event_bus.emit_threadsafe(
+                        Priority.USER_VOICE,
+                        "wakeword_triggered",
+                        {"da_wakeword": True},
+                        source="wakeword",
+                    )
 
     return clean_160
 
 
 def _audio_callback(indata, frames, time_info, status):
     """Callback PortAudio 10 ms (160 campioni int16 @ 16 kHz): accoda soltanto, zero ONNX."""
+    global _last_cb_ts
+    _last_cb_ts = time.monotonic()
     adc_time = getattr(time_info, "inputBufferAdcTime", None)
     frame = indata[:, 0].copy()
     try:
@@ -188,31 +300,106 @@ def _audio_proc_loop():
             logger.debug(f"[AUDIO] errore process_input_frame: {e}")
 
 
-def start_audio_stream():
-    """Apre l'InputStream a 10 ms (160 campioni int16 @ 16 kHz) una volta sola."""
-    global _input_stream, _proc_thread
-    if _input_stream is not None:
+def start_audio_stream(device: str | int | None = None) -> bool:
+    """Apre l'InputStream a 10 ms (160 campioni int16 @ 16 kHz) una volta sola. Ritorna False se assente."""
+    global _input_stream, _proc_thread, _last_cb_ts
+    with _audio_lock:
+        if _input_stream is not None:
+            state.mic_assente = False
+            return True
+        prefs = carica_preferenze()
+        pref_name = device if isinstance(device, str) else (config.AUDIO_INPUT_DEVICE or prefs.get("input_device", ""))
+        dev = tts.trova_dispositivo(pref_name, ingresso=True) if isinstance(pref_name, str) and pref_name.strip() else (
+            device if isinstance(device, int) else None
+        )
+        kwargs = {"device": dev} if dev is not None else {}
+        try:
+            stream = sd.InputStream(
+                samplerate=config.SAMPLE_RATE,
+                channels=1,
+                dtype="int16",
+                blocksize=160,
+                callback=_audio_callback,
+                **kwargs,
+            )
+            stream.start()
+        except Exception as e:
+            logger.warning(f"[AUDIO] impossibile aprire InputStream ({pref_name or 'default'}): {e}")
+            state.mic_assente = True
+            state.mic_level = 0.0
+            return False
+        _input_stream = stream
+        state.mic_assente = False
+        _last_cb_ts = time.monotonic()
+        try:
+            idx = dev if dev is not None else getattr(stream, "device", None)
+            if isinstance(idx, (tuple, list)):
+                idx = idx[0]
+            if isinstance(idx, int):
+                info = sd.query_devices(idx)
+                _applica_aec_dispositivo(str(info.get("name", "")), prefs)
+        except Exception:
+            pass
+        get_wakeword_detector()
+        _proc_stop.clear()
+        if _proc_thread is None or not _proc_thread.is_alive():
+            _proc_thread = threading.Thread(target=_audio_proc_loop, daemon=True, name="uno-audio-proc")
+            _proc_thread.start()
+        return True
+
+
+def input_stalled(timeout_s: float = 2.0) -> bool:
+    """True se InputStream e' aperto ma il callback PortAudio non gira da oltre `timeout_s`."""
+    if _input_stream is None:
+        return False
+    if not getattr(_input_stream, "active", True):
+        return True
+    return _last_cb_ts > 0.0 and (time.monotonic() - _last_cb_ts) > timeout_s
+
+
+def riapri_audio_coordinato(input_device: str | int | None = None, output_device: str | int | None = None) -> tuple[bool, bool]:
+    """Chiude entrambi gli stream, aggiorna PortAudio per USB hotplug e li riapre in sicurezza."""
+    global _reopen_backoff_until, _reopen_failures
+    with _audio_lock:
+        stop_audio_stream()
+        tts.stop_worker()
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception as e:
+            logger.debug(f"[AUDIO] refresh PortAudio fallito: {e}")
+        prefs = carica_preferenze()
+        in_dev = input_device if input_device is not None else (prefs.get("input_device") or None)
+        out_dev = output_device if output_device is not None else (prefs.get("output_device") or None)
+        in_ok = start_audio_stream(device=in_dev)
+        out_ok = tts.start_worker(device=out_dev)
+        if in_ok or out_ok:
+            _reopen_failures = 0
+            _reopen_backoff_until = 0.0
+        else:
+            _reopen_failures += 1
+            _reopen_backoff_until = time.monotonic() + min(30.0, float(2 ** min(_reopen_failures, 4)))
+        return in_ok, out_ok
+
+
+def controlla_salute_audio() -> None:
+    """Rileva microfono o altoparlante scollegati/bloccati e tenta la riapertura con backoff."""
+    if time.monotonic() < _reopen_backoff_until:
         return
-    get_wakeword_detector()
-    _proc_stop.clear()
-    if _proc_thread is None or not _proc_thread.is_alive():
-        _proc_thread = threading.Thread(target=_audio_proc_loop, daemon=True, name="uno-audio-proc")
-        _proc_thread.start()
-    _input_stream = sd.InputStream(
-        samplerate=config.SAMPLE_RATE,
-        channels=1,
-        dtype="int16",
-        blocksize=160,
-        callback=_audio_callback,
-    )
-    _input_stream.start()
+    needs_in = state.mic_assente or input_stalled()
+    needs_out = tts.output_stalled()
+    if not (needs_in or needs_out):
+        return
+    logger.warning(f"[AUDIO] rilevato problema audio (in_need={needs_in}, out_need={needs_out}): riapro")
+    riapri_audio_coordinato()
 
 
 def stop_audio_stream():
     """Ferma e chiude l'InputStream e il thread di processing allo shutdown."""
-    global _input_stream, _proc_thread
+    global _input_stream, _proc_thread, _last_cb_ts
     _capturing.clear()
     _proc_stop.set()
+    _last_cb_ts = 0.0
     stream = _input_stream
     _input_stream = None
     if stream is not None:
@@ -282,7 +469,7 @@ def stream_utterance_with_vad(
         for i in range(0, len(raw_f32) - 511, 512):
             pending_chunks.append(raw_f32[i:i + 512])
     try:
-        while not state.stop_event.is_set():
+        while not state.stop_event.is_set() and not state.mic_off:
             if not is_speaking and interrompi is not None and interrompi():
                 break
             if not is_speaking and (time.time() - start_time) > max_wait_seconds:
@@ -294,8 +481,10 @@ def stream_utterance_with_vad(
                 chunk = pending_chunks.popleft()
             else:
                 try:
-                    chunk = state.audio_queue.get(timeout=0.1 if interrompi is not None else 0.5)
+                    chunk = state.audio_queue.get(timeout=0.1)
                 except queue.Empty:
+                    if state.mic_off:
+                        break
                     if not is_speaking and interrompi is not None and interrompi():
                         break
                     if not is_speaking and (time.time() - start_time) > max_wait_seconds:

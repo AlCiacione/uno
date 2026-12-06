@@ -1,6 +1,7 @@
 """Orchestratore asyncio centrale di UNO 3.0 (thread uno-core)."""
 import asyncio
 import queue
+import re
 import threading
 import time
 
@@ -15,6 +16,12 @@ from ..tools import browser_cdp, tools
 from . import security, state
 from .events import Event, EventBus, Priority
 from .policy import Consegna, PolicyEngine
+
+
+def _e_frase_chiusura(testo: str) -> bool:
+    """True se `testo` (senza punteggiatura/spazi extra) coincide con una frase di chiusura."""
+    norm = " ".join(re.sub(r"[^\w\s]", "", (testo or "").lower()).split())
+    return norm in config.CLOSE_CONVERSATION_PHRASES
 
 
 def _log_latency():
@@ -68,6 +75,11 @@ def run_interaction_cycle(
                     spoke_flag["ok"] = vad.stream_utterance_with_vad(
                         on_chunk=chunk_q.put,
                         prebuffer=prebuffer,
+                        silence_duration=(
+                            config.POST_BARGE_IN_SILENCE_DURATION
+                            if prebuffer is not None
+                            else config.VAD_SILENCE_DURATION
+                        ),
                         interrompi=interrompi,
                         da_wakeword=da_wakeword,
                     )
@@ -318,6 +330,12 @@ class Orchestrator:
                 )
                 prebuf = None
                 dw = False
+                if bip and _e_frase_chiusura(state.testo_utente) and gen == self._generazione:
+                    self._conversazione.clear()
+                    earcon.play("barge")
+                    state.phase = state.AgentPhase.IDLE
+                    state.set_status(config.UI_COLOR_IDLE)
+                    break
                 if not live.disponibile() and gen == self._generazione:
                     self._conversazione.clear()
                     state.phase = state.AgentPhase.IDLE
@@ -373,7 +391,26 @@ class Orchestrator:
             if state.phase == state.AgentPhase.SPEAKING:
                 state.stop_event.set()
                 tts.drain_pending()
+            if state.mic_assente:
+                logger.warning("[ORCH] hotkey conversazione ignorata: microfono assente")
+                tts.say("Non trovo il microfono.")
+                return
+            if state.mic_off:
+                logger.info("[ORCH] hotkey conversazione riaccende il microfono spento")
+                state.mic_off = False
             self._start_conversa()
+
+    def _handle_mic_toggle(self) -> None:
+        nuovo = not state.mic_off
+        state.mic_off = nuovo
+        logger.info(f"[ORCH] microfono {'spento' if nuovo else 'acceso'} (hotkey)")
+        if nuovo and self._conversazione.is_set():
+            self._conversazione.clear()
+            state.stop_event.set()
+            tts.drain_pending()
+            earcon.play("barge")
+            state.phase = state.AgentPhase.IDLE
+            state.set_status(config.UI_COLOR_IDLE)
 
     def _handle_wakeword(self, ev: Event | None = None) -> None:
         if live.disponibile():
@@ -547,6 +584,7 @@ class Orchestrator:
             except asyncio.TimeoutError:
                 pass
 
+            await asyncio.to_thread(vad.controlla_salute_audio)
             await asyncio.to_thread(tools.controlla_promemoria_scaduti)
 
             res = self.policy.peek_deferred_ready()
@@ -602,6 +640,8 @@ class Orchestrator:
                     break
                 if ev.kind == "hotkey_toggle":
                     self._handle_hotkey_toggle()
+                elif ev.kind == "mic_toggle":
+                    self._handle_mic_toggle()
                 elif ev.kind == "wakeword_triggered":
                     self._handle_wakeword(ev)
                 elif ev.kind == "barge_in":

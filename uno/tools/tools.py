@@ -768,6 +768,9 @@ def pc(azione, domanda=""):
         return _appunti()
     if azione == "schermo":
         return _schermo((domanda or "").strip())
+    if azione == "microfono_off":
+        state.mic_off = True
+        return "Microfono spento."
     return f"Errore: azione '{azione}' non valida."
 
 
@@ -1027,7 +1030,8 @@ TOOLS_SCHEMA = [
                 "type": "object",
                 "properties": {
                     "azione": {"type": "string", "enum": ["play_pausa", "avanti", "indietro", "volume_su",
-                                                          "volume_giu", "muto", "appunti", "schermo"]},
+                                                          "volume_giu", "muto", "appunti", "schermo",
+                                                          "microfono_off"]},
                     "domanda": {"type": "string", "description": "Cosa cercare sullo schermo."},
                 },
                 "required": ["azione"],

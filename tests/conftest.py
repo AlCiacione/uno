@@ -45,12 +45,19 @@ def _reset_module_states() -> None:
     live._sessione_token = 0
     costi.reset_for_tests()
     tts._sapi_latched = False
+    tts._last_out_cb_ts = 0.0
     tts._ring_buffer.clear()
     tts._earcon_buffer.clear()
     vad._barge_reset()
     vad._prebuffer.clear()
     vad._capturing.clear()
     vad._proc_stop.clear()
+    vad._last_phase = state.AgentPhase.IDLE
+    vad._speaking_started_at = 0.0
+    vad._speaking_ended_at = 0.0
+    vad._last_cb_ts = 0.0
+    vad._reopen_backoff_until = 0.0
+    vad._reopen_failures = 0
     _drain_queue(vad._raw_audio_queue)
 
     if apprendimento._timer is not None:
@@ -66,12 +73,15 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PROMEMORIA_FILE", str(tmp_path / "promemoria.json"))
     monkeypatch.setattr(config, "CONSUMI_FILE", str(tmp_path / "consumi.json"))
     monkeypatch.setattr(config, "LOG_FILE_METRICHE", str(tmp_path / "metriche.jsonl"))
+    monkeypatch.setattr(config, "PREFERENZE_FILE", str(tmp_path / "preferenze.json"))
     if "network" not in request.keywords:
         monkeypatch.setattr(providers, "deepseek", None)
     saved = {
         "pc_state": state.pc_state,
         "phase": state.phase,
         "muted": state.muted,
+        "mic_off": state.mic_off,
+        "mic_assente": state.mic_assente,
         "mic_level": state.mic_level,
         "tts_level": state.tts_level,
         "turno_utente": state.turno_utente,

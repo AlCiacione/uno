@@ -47,3 +47,7 @@ training_wakeword/dati_generici/
 training_wakeword/*.rar
 training_wakeword/*.zip
 training_wakeword/ehi_uno.onnx
+training_wakeword/conversazioni/
+training_wakeword/negativi_conversazioni/
+training_wakeword/negativi_conversazioni_test/
+training_wakeword/negativi_parlato/

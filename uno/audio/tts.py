@@ -400,10 +400,37 @@ class _AudioRingBuffer:
 _ring_buffer = _AudioRingBuffer()
 _earcon_buffer = _AudioRingBuffer(capacity=config.EDGE_SAMPLE_RATE * 2)
 _output_stream = None
+_worker_thread: threading.Thread | None = None
 _worker_stop = threading.Event()
 _worker_idle = threading.Event()
 _worker_idle.set()
 _drain_gen = 0
+_last_out_cb_ts = 0.0
+
+
+def trova_dispositivo(nome: str, *, ingresso: bool = True) -> int | None:
+    """Cerca l'indice sounddevice il cui nome contiene `nome` (case-insensitive)."""
+    chiave = (nome or "").strip().lower()
+    if not chiave:
+        return None
+    campo = "max_input_channels" if ingresso else "max_output_channels"
+    try:
+        devs = sd.query_devices()
+    except Exception:
+        return None
+    for idx, dev in enumerate(devs):
+        if (dev.get(campo) or 0) > 0 and chiave in str(dev.get("name", "")).lower():
+            return int(dev.get("index", idx))
+    return None
+
+
+def output_stalled(timeout_s: float = 2.0) -> bool:
+    """True se OutputStream e' aperto ma il callback PortAudio non gira da oltre `timeout_s`."""
+    if _output_stream is None:
+        return False
+    if not getattr(_output_stream, "active", True):
+        return True
+    return _last_out_cb_ts > 0.0 and (time.monotonic() - _last_out_cb_ts) > timeout_s
 
 
 def play_raw_24k(samples_int16) -> bool:
@@ -420,6 +447,8 @@ def play_raw_24k(samples_int16) -> bool:
 
 def _output_callback(outdata, frames, time_info, _status):
     """Callback PortAudio 10 ms (240 campioni @ 24 kHz): mixa voce+earcon e alimenta AEC reverse."""
+    global _last_out_cb_ts
+    _last_out_cb_ts = time.monotonic()
     if state.muted:
         _ring_buffer.clear()
         _earcon_buffer.clear()
@@ -469,6 +498,10 @@ def _worker():
                     and not _worker_stop.is_set()
                     and _drain_gen == my_gen
                 ):
+                    if output_stalled():
+                        logger.warning("[TTS] OutputStream fermo: interrompo attesa write playback")
+                        _ring_buffer.clear()
+                        break
                     written = _ring_buffer.write(arr[pos:])
                     if written == 0:
                         time.sleep(0.01)
@@ -482,6 +515,10 @@ def _worker():
                 and not _worker_stop.is_set()
                 and _drain_gen == my_gen
             ):
+                if output_stalled():
+                    logger.warning("[TTS] OutputStream fermo: interrompo attesa residuo playback")
+                    _ring_buffer.clear()
+                    break
                 time.sleep(0.01)
         except Exception as e:
             logger.error(f"Errore TTS: {e}")
@@ -494,29 +531,44 @@ def _worker():
             _worker_idle.set()
 
 
-def start_worker():
+def start_worker(device: str | int | None = None) -> bool:
     """Apre lo stream di uscita callback-driven (10 ms @ 24 kHz) e avvia il worker TTS."""
-    global _output_stream
+    global _output_stream, _worker_thread, _last_out_cb_ts
     if _output_stream is not None:
-        return
+        return True
     _worker_stop.clear()
-    _output_stream = sd.OutputStream(
-        samplerate=config.EDGE_SAMPLE_RATE,
-        channels=1,
-        dtype="int16",
-        blocksize=240,
-        callback=_output_callback,
-    )
-    _output_stream.start()
-    threading.Thread(target=_worker, daemon=True, name="uno-tts").start()
+    dev = trova_dispositivo(device, ingresso=False) if isinstance(device, str) else device
+    if dev is None and config.AUDIO_OUTPUT_DEVICE:
+        dev = trova_dispositivo(config.AUDIO_OUTPUT_DEVICE, ingresso=False)
+    try:
+        stream = sd.OutputStream(
+            samplerate=config.EDGE_SAMPLE_RATE,
+            channels=1,
+            dtype="int16",
+            blocksize=240,
+            device=dev,
+            callback=_output_callback,
+        )
+        stream.start()
+    except Exception as e:
+        logger.warning(f"[TTS] impossibile aprire OutputStream ({device or config.AUDIO_OUTPUT_DEVICE or 'default'}): {e}")
+        return False
+    _output_stream = stream
+    _last_out_cb_ts = time.monotonic()
+    if _worker_thread is None or not _worker_thread.is_alive():
+        _worker_thread = threading.Thread(target=_worker, daemon=True, name="uno-tts")
+        _worker_thread.start()
+    return True
 
 
 def stop_worker():
     """Chiude pulitamente lo stream di uscita e ferma il worker TTS."""
-    global _output_stream
+    global _output_stream, _worker_thread, _last_out_cb_ts
     _worker_stop.set()
+    drain_pending()
     _ring_buffer.clear()
     _earcon_buffer.clear()
+    _last_out_cb_ts = 0.0
     stream = _output_stream
     _output_stream = None
     if stream is not None:
@@ -525,3 +577,7 @@ def stop_worker():
             stream.close()
         except Exception:
             pass
+    t = _worker_thread
+    _worker_thread = None
+    if t is not None and t.is_alive() and t is not threading.current_thread():
+        t.join(timeout=2.0)

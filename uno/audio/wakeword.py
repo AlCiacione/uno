@@ -66,6 +66,16 @@ class WakeWordDetector:
         self._audio_buf = np.zeros(0, dtype=np.int16)
         self._mel_buf.clear()
         self._emb_buf.clear()
+        self._last_trigger = 0.0
+
+    def score(self, block_1280: np.ndarray) -> float:
+        """Restituisce il punteggio grezzo [0, 1] su un blocco esatto da 1280 campioni @ 16 kHz."""
+        if not self.available:
+            return 0.0
+        arr = np.asarray(block_1280, dtype=np.int16).reshape(-1)
+        if len(arr) != 1280:
+            return 0.0
+        return self._score_block_80ms(arr)
 
     def _score_block_80ms(self, block_1280: np.ndarray) -> float:
         x = block_1280.astype(np.float32).reshape(1, -1)
@@ -91,7 +101,12 @@ class WakeWordDetector:
         prob = self._ww_sess.run(None, {self._ww_in: emb_win})[0]
         return float(np.ravel(prob)[0])
 
-    def detect(self, frame_16k_int16: np.ndarray, now: float | None = None) -> bool:
+    def detect(
+        self,
+        frame_16k_int16: np.ndarray,
+        now: float | None = None,
+        threshold_override: float | None = None,
+    ) -> bool:
         """Alimenta campioni 16 kHz int16; True se rileva wake-word fuori cooldown."""
         if not self.available:
             return False
@@ -101,6 +116,7 @@ class WakeWordDetector:
         self._audio_buf = np.concatenate([self._audio_buf, arr])
         triggered = False
         now = time.monotonic() if now is None else now
+        thr = self.threshold if threshold_override is None else threshold_override
         while len(self._audio_buf) >= 1280:
             blk = self._audio_buf[:1280]
             self._audio_buf = self._audio_buf[1280:]
@@ -111,7 +127,7 @@ class WakeWordDetector:
                     self._err_logged = True
                     logger.warning(f"[WAKEWORD] errore inferenza ONNX: {e}")
                 continue
-            if score >= self.threshold and (now - self._last_trigger) >= self.cooldown_seconds:
+            if score >= thr and (now - self._last_trigger) >= self.cooldown_seconds:
                 self._last_trigger = now
                 triggered = True
         return triggered

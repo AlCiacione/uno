@@ -395,3 +395,44 @@ def test_interruzione_non_azzera_la_contaminazione(monkeypatch):
     live.history.clear()
     asyncio.run(live._apri())
     assert not state.turno_tainted
+
+
+def test_turno_stream_chunks_oversized_audio_and_classifies_live_timeout(monkeypatch):
+    audio_blobs = []
+
+    class Sessione:
+        async def send_client_content(self, **_):
+            pass
+
+        async def send_realtime_input(self, audio=None, **_):
+            if audio is not None:
+                audio_blobs.append(audio.data)
+
+        async def receive(self):
+            yield SimpleNamespace(
+                tool_call=None,
+                go_away=None,
+                server_content=SimpleNamespace(
+                    input_transcription=None,
+                    output_transcription=None,
+                    model_turn=None,
+                    turn_complete=True,
+                    interaction_status="IDLE",
+                ),
+            )
+
+    state.stop_event.clear()
+    monkeypatch.setattr(live, "_sessione", Sessione())
+    monkeypatch.setattr(live, "_turno_lock", None)
+
+    pcm = np.arange(2000, dtype=np.int16)
+    chunk_q = queue.Queue()
+    chunk_q.put(pcm)
+    chunk_q.put(None)
+
+    asyncio.run(asyncio.wait_for(live._turno(queue.Queue(), chunk_queue=chunk_q), 5))
+    assert len(audio_blobs) == 4
+    assert all(len(b) <= 1024 for b in audio_blobs)
+    assert b"".join(audio_blobs) == pcm.tobytes()
+    assert live.classifica_errore(TimeoutError("Live non risponde")) == "server"
+    assert live.classifica_errore(TimeoutError("Live resta IN_PROGRESS")) == "server"

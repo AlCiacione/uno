@@ -31,12 +31,18 @@ class StatusUI:
         self.canvas.pack()
         self.color = config.UI_COLOR_IDLE
         self.circle = self.canvas.create_oval(0, 0, 0, 0, fill=self.color, outline="")
+        self.ring = self.canvas.create_oval(1, 1, s - 1, s - 1, outline="", width=1)
+        self.slash = self.canvas.create_line(7, s - 7, s - 7, 7, fill="", width=2)
         self.pulse = 0.0
 
         self.muted_var = tk.BooleanVar(value=state.muted)
+        self.mic_off_var = tk.BooleanVar(value=state.mic_off)
         self.menu = tk.Menu(self.root, tearoff=0)
         self.menu.add_checkbutton(label="Muto", variable=self.muted_var,
                                   command=lambda: setattr(state, "muted", self.muted_var.get()))
+        self.menu.add_checkbutton(label="Microfono spento", variable=self.mic_off_var,
+                                  command=lambda: setattr(state, "mic_off", self.mic_off_var.get()))
+        self.menu.add_command(label="Microfono…", command=self._apri_scelta_microfono)
         self.menu.add_command(label="Comandi consentiti…", command=self._apri_comandi_consentiti)
         self.menu.add_command(label="Apri log", command=lambda: os.startfile(config.LOG_DIR))
         self.menu.add_separator()
@@ -259,6 +265,42 @@ class StatusUI:
 
         _ricostruisci()
 
+    def _apri_scelta_microfono(self):
+        """Finestra per selezionare il microfono preferito e salvarlo in preferenze.json."""
+        from ..audio import vad
+        win = tk.Toplevel(self.root)
+        win.title("Microfono")
+        win.attributes("-topmost", True)
+        win.configure(bg="#1E1E24", padx=10, pady=8)
+        prefs = vad.carica_preferenze()
+        corrente = prefs.get("input_device", "")
+
+        def _seleziona(nome: str):
+            p = vad.carica_preferenze()
+            p["input_device"] = nome
+            vad.salva_preferenze(p)
+            threading.Thread(
+                target=vad.riapri_audio_coordinato,
+                kwargs={"input_device": nome or None},
+                daemon=True,
+                name="uno-mic-switch",
+            ).start()
+            win.destroy()
+
+        for label, dev_val in [("Predefinito di sistema", ""), *[(n, n) for _idx, n in vad.elenca_microfoni()]]:
+            attivo = dev_val == corrente
+            tk.Button(
+                win,
+                text=("✓ " if attivo else "  ") + label,
+                bg="#2C3E50" if attivo else "#2A2A32",
+                fg="#FFFFFF",
+                relief="flat",
+                anchor="w",
+                padx=8,
+                pady=4,
+                command=lambda v=dev_val: _seleziona(v),
+            ).pack(fill="x", pady=2)
+
     def _tick(self):
         """Loop UI a ~30fps (after 33ms): aggiorna colore/raggio del pallino e popup WYHIWR."""
         if self._quit_requested.is_set():
@@ -295,6 +337,8 @@ class StatusUI:
 
         if self.muted_var.get() != state.muted:
             self.muted_var.set(state.muted)
+        if self.mic_off_var.get() != state.mic_off:
+            self.mic_off_var.set(state.mic_off)
         s = config.UI_SIZE
         base, top = s * 0.2, s / 2 - 2  # -2: spazio per il bordo del muto
         r = base + (top - base) * self.pulse
@@ -302,6 +346,19 @@ class StatusUI:
         self.canvas.coords(self.circle, c - r, c - r, c + r, c + r)
         self.canvas.itemconfig(self.circle, fill=self.color,
                                outline="#888888" if state.muted else "", width=2)
+        if state.mic_assente:
+            blink = "#FF3333" if int(time.monotonic() * 2) % 2 == 0 else ""
+            self.canvas.itemconfig(self.ring, outline=blink, width=2)
+            self.canvas.itemconfig(self.slash, fill="")
+        elif state.mic_off:
+            self.canvas.itemconfig(self.ring, outline="#FF3333", width=2)
+            self.canvas.itemconfig(self.slash, fill="#FF3333")
+        elif config.WAKEWORD_ENABLED and state.phase == state.AgentPhase.IDLE:
+            self.canvas.itemconfig(self.ring, outline="#22AA44", width=1)
+            self.canvas.itemconfig(self.slash, fill="")
+        else:
+            self.canvas.itemconfig(self.ring, outline="", width=1)
+            self.canvas.itemconfig(self.slash, fill="")
         self.root.after(33, self._tick)
 
     def run(self):

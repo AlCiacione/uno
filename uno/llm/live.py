@@ -154,7 +154,7 @@ def classifica_errore(e: BaseException) -> str:
             return "quota"
         if any(k in msg for k in ("401", "403", "1008", "permission_denied", "unauthorized")):
             return "chiave"
-        if any(k in msg for k in ("503", "500", "502", "504", "1011", "unavailable", "internal error", "overloaded")):
+        if any(k in msg for k in ("503", "500", "502", "504", "1011", "unavailable", "internal error", "overloaded", "live non risponde", "live resta in_progress")):
             return "server"
         if isinstance(cur, (ConnectionError, socket.gaierror, TimeoutError)) or any(
             k in msg for k in ("getaddrinfo", "network", "connection", "timed out", "unreachable", "dns", "offline")
@@ -316,9 +316,10 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                             turns=[{"role": "user", "parts": [{"text": meta_quando}]}], turn_complete=False)
                         await _sessione.send_realtime_input(activity_start={})
                         avviato.set()
-                    await _sessione.send_realtime_input(
-                        audio=types.Blob(data=pcm.tobytes(), mime_type="audio/pcm;rate=16000")
-                    )
+                    for i in range(0, len(pcm), 512):
+                        await _sessione.send_realtime_input(
+                            audio=types.Blob(data=pcm[i:i + 512].tobytes(), mime_type="audio/pcm;rate=16000")
+                        )
                 if avviato.is_set() and _sessione is not None:
                     await _sessione.send_realtime_input(activity_end={})
             finally:

@@ -25,11 +25,13 @@ class StatusUI:
 
     def __init__(self, on_quit, *, avvia_tray: bool = True):
         self._on_quit = on_quit
+        self._on_restart = None
         self._quit_requested = threading.Event()
         self._ui_actions: queue.Queue = queue.Queue()
 
         self.root = tk.Tk()
         self.root.withdraw()
+        self.root.report_callback_exception = self._report_tk_exception
 
         self._ov_bordo = Overlay()
         self._ov_isola = Overlay()
@@ -121,6 +123,49 @@ class StatusUI:
         except Exception:
             pass
         threading.Timer(8.0, os._exit, [0]).start()
+
+    def _report_tk_exception(self, exc_type, exc_val, exc_tb) -> None:
+        from ..logging_setup import logger
+
+        logger.error("Eccezione Tkinter non gestita", exc_info=(exc_type, exc_val, exc_tb))
+
+    def _riavvia(self) -> None:
+        """Richiede riavvio pulito del processo."""
+        if self._on_restart is not None:
+            try:
+                self._on_restart()
+                return
+            except Exception:
+                pass
+        self._quit()
+
+    def _apri_ultimo_turno(self) -> None:
+        """Finestra con le ultime 5 coppie di dialogo in live.history."""
+        from ..llm import live
+
+        s = self._scala
+        px = lambda n: max(1, int(round(n * s)))
+        win = tk.Toplevel(self.root)
+        win.title("Ultimo turno")
+        win.attributes("-topmost", True)
+        win.configure(bg="#1E1E24", padx=px(12), pady=px(10))
+        voci = list(live.history)[-10:]
+        if not voci:
+            tk.Label(
+                win, text="Nessuna conversazione recente.", bg="#1E1E24", fg="#AAAAAA", anchor="w"
+            ).pack(fill="x")
+            return
+        for msg in voci:
+            ruolo = "Tu" if msg.get("role") == "user" else "UNO"
+            colore = "#81D4FA" if ruolo == "Tu" else "#A5D6A7"
+            testo = str(msg.get("content") or "")
+            row = tk.Frame(win, bg="#1E1E24")
+            row.pack(fill="x", pady=px(2))
+            tk.Label(row, text=f"{ruolo}:", bg="#1E1E24", fg=colore, width=6, anchor="nw").pack(side="left")
+            tk.Label(
+                row, text=testo, bg="#1E1E24", fg="#F5F5F5", justify="left",
+                anchor="w", wraplength=px(460),
+            ).pack(side="left", fill="x", expand=True)
 
     def _close_wyhiwr_popup(self):
         if self._wyhiwr_win is not None:

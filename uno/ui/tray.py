@@ -127,6 +127,12 @@ def _dnd_togli(_icon=None, _item=None) -> None:
     state.dnd_fino_a = None
 
 
+def _ferma_tutto(_icon=None, _item=None) -> None:
+    from ..core.orchestrator import richiedi_arresto_emergenza
+
+    richiedi_arresto_emergenza(state.event_bus)
+
+
 class TrayIcon:
     """Gestisce l'icona di sistema pystray su thread separato."""
 
@@ -161,6 +167,14 @@ class TrayIcon:
                 lambda _i, _it: self._ui.esegui_su_ui(self._ui._apri_scelta_microfono),
             ),
             pystray.MenuItem(
+                "Ultimo turno…",
+                lambda _i, _it: self._ui.esegui_su_ui(self._ui._apri_ultimo_turno),
+            ),
+            pystray.MenuItem(
+                "Ferma tutto",
+                _ferma_tutto,
+            ),
+            pystray.MenuItem(
                 "Comandi consentiti…",
                 lambda _i, _it: self._ui.esegui_su_ui(self._ui._apri_comandi_consentiti),
             ),
@@ -169,6 +183,10 @@ class TrayIcon:
                 lambda _i, _it: os.startfile(config.LOG_DIR),
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Riavvia",
+                lambda _i, _it: self._ui.esegui_su_ui(self._ui._riavvia),
+            ),
             pystray.MenuItem(
                 "Esci",
                 lambda _i, _it: self._ui.esegui_su_ui(self._ui._quit),

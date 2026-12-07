@@ -109,6 +109,15 @@ def pulisci_condizioni() -> None:
         condizioni.clear()
 
 
+def push_avviso_ui(conteggio: int, testo: str = "") -> None:
+    """Mostra o rimuove la condizione 'avviso' nell'isola/tray per gli avvisi in coda."""
+    if conteggio > 0:
+        msg = testo or ("1 avviso in attesa" if conteggio == 1 else f"{conteggio} avvisi in attesa")
+        segnala("avvisi_in_coda", msg, "avviso")
+    else:
+        risolvi("avvisi_in_coda")
+
+
 def push_wyhiwr_ui(payload: dict | None) -> None:
     """Chiamabile da qualunque thread: accoda richiesta apertura/chiusura popup WYHIWR."""
     if ui_app is None:

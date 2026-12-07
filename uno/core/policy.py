@@ -184,6 +184,7 @@ class PolicyEngine:
             suonato=bool(suonato or (prev is not None and prev.suonato)),
             fonte=src_fonte,
         )
+        state.push_avviso_ui(len(self._deferred))
 
     def record_spoken(self, priority: int, now: float | None = None, *, fonte: str = "generale") -> None:
         now = time.monotonic() if now is None else now
@@ -223,6 +224,8 @@ class PolicyEngine:
         for k in expired:
             v = self._deferred.pop(k)
             logger.info(f"[POLICY] avviso scaduto ({v.key}): {v.text[:80]}")
+        if expired:
+            state.push_avviso_ui(len(self._deferred))
 
         if mu or pc.attivita == "bloccato" or quiet_dnd or ph != state.AgentPhase.IDLE or pc.mic_in_use_by_others:
             self._dnd_free_since = None
@@ -282,6 +285,7 @@ class PolicyEngine:
     ) -> None:
         for item in items:
             self._deferred.pop(item.key, None)
+        state.push_avviso_ui(len(self._deferred))
         if record and items:
             for item in items:
                 self.record_spoken(item.priority, now=now, fonte=item.fonte)

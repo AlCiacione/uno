@@ -25,6 +25,7 @@ dependencies = [
 
 [project.scripts]
 uno-2-0 = "uno.main:main"
+uno-autostart = "uno.autostart:main"
 
 [build-system]
 requires = ["uv_build>=0.12.13,<0.13.0"]

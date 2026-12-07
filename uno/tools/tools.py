@@ -850,11 +850,25 @@ def _memoria_carica():
 
 
 def _memoria_salva(fatti):
-    """Col lock preso. Scrittura atomica."""
+    """Col lock preso. Copia .bak dell'ultima versione buona + scrittura atomica."""
+    if os.path.exists(config.MEMORIA_FILE):
+        try:
+            shutil.copy2(config.MEMORIA_FILE, config.MEMORIA_FILE + ".bak")
+        except OSError as e:
+            tools_logger.warning(f"[MEMORIA] backup .bak fallito: {e}")
     scrivi_json_atomico(config.MEMORIA_FILE, fatti)
 
 
-def memoria(azione, fatto="", esatto=False):
+def _notifica_memoria_live(testo: str) -> None:
+    """Aggiorna il contesto della sessione Live attiva quando cambia la memoria."""
+    try:
+        from ..llm import live
+        live.accoda_contesto(f"[MEMORIA AGGIORNATA] {testo}")
+    except Exception:
+        pass
+
+
+def memoria(azione, fatto="", esatto=False, *, forza=False):
     """Tool LLM: 'ricorda' aggiunge un fatto (dedup case-insensitive, cap a MEMORIA_MAX_FATTI),
     'dimentica' rimuove i fatti che contengono la sottostringa data (o match esatto se esatto=True)."""
     fatto = " ".join(str(fatto or "").split())  # niente a-capo: il fatto finisce nel system prompt
@@ -872,13 +886,32 @@ def memoria(azione, fatto="", esatto=False):
             if azione == "ricorda":
                 if fatto.lower() in (x.lower() for x in fatti):
                     return "Lo sapevo già."
-                _memoria_salva((fatti + [fatto])[-config.MEMORIA_MAX_FATTI:])
+                if len(fatti) >= config.MEMORIA_MAX_FATTI:
+                    if not forza:
+                        vecchi = "; ".join(fatti[:3])
+                        return (
+                            f"Memoria piena ({len(fatti)}/{config.MEMORIA_MAX_FATTI}): "
+                            f"dimmi cosa posso dimenticare. I più vecchi sono: {vecchi}."
+                        )
+                    tools_logger.info(
+                        f"[MEMORIA] piena ({len(fatti)}/{config.MEMORIA_MAX_FATTI}): "
+                        f"sostituisco il piu' vecchio: {fatti[0]}"
+                    )
+                    _memoria_salva((fatti + [fatto])[-config.MEMORIA_MAX_FATTI:])
+                    _notifica_memoria_live(fatto)
+                    return "Memorizzato."
+                nuovi = fatti + [fatto]
+                _memoria_salva(nuovi)
+                _notifica_memoria_live(fatto)
+                if len(nuovi) >= max(1, config.MEMORIA_MAX_FATTI - 5):
+                    return f"Memorizzato. Avviso: memoria quasi piena ({len(nuovi)}/{config.MEMORIA_MAX_FATTI})."
                 return "Memorizzato."
             via = [x for x in fatti if (x.lower() == fatto.lower() if esatto else fatto.lower() in x.lower())]
             if not via:
                 return f"Nessun fatto in memoria contiene '{fatto}'."
             if len(via) == 1:
                 _memoria_salva([x for x in fatti if x not in via])
+                _notifica_memoria_live(f"dimenticato: {via[0]}")
                 return f"Dimenticato: {via[0]}"
     except Exception as e:
         return f"Errore memoria: {e}"
@@ -888,6 +921,7 @@ def memoria(azione, fatto="", esatto=False):
     def _cancella():
         with _memoria_lock:
             _memoria_salva([x for x in _memoria_carica() if x not in via])
+        _notifica_memoria_live(f"dimenticati {len(via)} fatti.")
         return f"Dimenticati {len(via)} fatti."
     elenco = "; ".join(via[:5]) + (f" e altri {len(via) - 5}" if len(via) > 5 else "")
     return _chiedi(f"dimenticare {len(via)} ricordi: {elenco}", _cancella, tool_name="memoria",

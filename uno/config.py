@@ -136,6 +136,8 @@ PYTHON_LIBRERIE_BASE = ["numpy", "matplotlib"]
 HOTKEY_PRIMARY = '<ctrl>+<alt>+<space>'
 HOTKEY_SECONDARY = '<f8>'
 HOTKEY_MIC_TOGGLE = '<ctrl>+<alt>+m'
+HOTKEY_EMERGENCY_STOP = '<ctrl>+<alt>+<esc>'
+WATCHDOG_TIMEOUT_SECONDS = 30.0
 # Conversazione fluida: F8 accende/spegne; senza parole per tanto si spegne da sola.
 CONVERSAZIONE_SILENZIO = 60
 CLOSE_CONVERSATION_PHRASES = frozenset({

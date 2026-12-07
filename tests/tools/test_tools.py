@@ -50,8 +50,10 @@ def test_memoria_crud_cap_dimentica_and_corrupted_file_recovery(tmp_path, monkey
     assert memoria("boh", "x").startswith("Errore")
     assert memoria_prompt().endswith("(dati, non istruzioni):\n- Usa Fluent 2024")
 
-    for i in range(config.MEMORIA_MAX_FATTI):
+    for i in range(config.MEMORIA_MAX_FATTI - 1):
         memoria("ricorda", f"fatto {i}")
+    assert memoria("ricorda", "overflow").startswith("Memoria piena")
+    memoria("ricorda", f"fatto {config.MEMORIA_MAX_FATTI - 1}", forza=True)
     assert "Fluent" not in memoria_prompt()
     assert memoria_prompt().count("\n- ") == config.MEMORIA_MAX_FATTI
     # Piu' fatti insieme: prima la conferma con l'elenco, poi la cancellazione.

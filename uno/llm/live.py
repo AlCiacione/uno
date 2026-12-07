@@ -592,7 +592,9 @@ def _registra(sentito, detto, sistema=False):
     if detto:
         history.append({"role": "assistant", "content": detto})
         conv_logger.info(f"UNO: {detto}")
-        apprendimento.registra_turno(sentito, detto, tainted=state.turno_tainted)
+    if detto or state.turno_tainted:
+        risposta = "" if state.turno_tainted else detto
+        apprendimento.registra_turno(sentito, risposta, tainted=False)
 
 
 def _avvia_gen(gen, label):

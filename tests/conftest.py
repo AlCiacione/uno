@@ -1,6 +1,8 @@
 """Configurazione e fixture globali di isolamento per la suite pytest di UNO 3.0."""
 import logging
 import queue
+import sys
+import threading
 
 import pytest
 
@@ -85,6 +87,8 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PROACTIVE_REPLY_WINDOW_SECONDS", 0.0)
     monkeypatch.setattr(config, "WATCHED_DIRS", [])
     monkeypatch.setattr(config, "NOTIFICATIONS_WHITELIST", [])
+    orig_sys_hook = sys.excepthook
+    orig_thr_hook = threading.excepthook
     if "network" not in request.keywords:
         from uno.daemon import context_watcher as cw
         monkeypatch.setattr(providers, "deepseek", None)
@@ -113,6 +117,8 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     try:
         yield
     finally:
+        sys.excepthook = orig_sys_hook
+        threading.excepthook = orig_thr_hook
         _reset_module_states()
         for attr, val in saved.items():
             setattr(state, attr, val)

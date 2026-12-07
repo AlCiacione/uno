@@ -53,6 +53,15 @@ def _registra_annuncio_in_live(testo: str, source: str = "") -> None:
     live.accoda_contesto(f"[ANNUNCIO DI UNO, già detto a voce] {contenuto}")
 
 
+def richiedi_arresto_emergenza(bus=None) -> None:
+    """Blocca subito audio/TTS e accoda la pulizia completa dell'arresto d'emergenza (F67)."""
+    state.stop_event.set()
+    tts.drain_pending()
+    target_bus = state.event_bus if bus is None else bus
+    if target_bus is not None:
+        target_bus.emit_threadsafe(Priority.CRITICAL_STOP, "emergency_stop", source="emergency")
+
+
 def _log_latency():
     """Una riga per ciclo: tempi misurati dalla fine del parlato dell'utente."""
     t = state.timing
@@ -271,6 +280,7 @@ class Orchestrator:
         self._task_attivi: set[asyncio.Task] = set()
         self._azione_lock: asyncio.Lock | None = None
         self._proactive_lock: asyncio.Lock | None = None
+        self.last_heartbeat = time.monotonic()
 
     def add_shutdown_hook(self, fn) -> None:
         self.on_shutdown_hooks.append(fn)
@@ -662,6 +672,35 @@ class Orchestrator:
                 if not state.stop_event.is_set() and not self._conversazione.is_set() and not state.muted:
                     self._avvia_finestra_risposta()
 
+    async def _handle_emergency_stop(self) -> None:
+        """Arresto d'emergenza F67: ferma conversazione, worker, conferme, browser e Live."""
+        from ..agent.worker import worker
+
+        logger.warning("ARRESTO D'EMERGENZA")
+        self._conversazione.clear()
+        self._generazione += 1
+        state.stop_event.set()
+        for q in (self._letture, self._system_turns):
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+        for t in list(self._task_attivi):
+            t.cancel()
+        if self._task_attivi:
+            await asyncio.gather(*list(self._task_attivi), return_exceptions=True)
+        await asyncio.to_thread(tts.drain_pending)
+        await asyncio.to_thread(worker.shutdown)
+        await asyncio.to_thread(security.clear_pending_actions)
+        await asyncio.to_thread(browser_cdp.close_browser)
+        await asyncio.to_thread(live.chiudi)
+        earcon.play("barge")
+        state.phase = state.AgentPhase.IDLE
+        state.sottotitolo = ""
+        state.tool_in_corso = False
+        state.pulisci_condizioni()
+
     async def _maintenance_loop(self) -> None:
         assert self._stop_async is not None
         while not self._stop_async.is_set():
@@ -670,6 +709,7 @@ class Orchestrator:
                 break
             except asyncio.TimeoutError:
                 pass
+            self.last_heartbeat = time.monotonic()
 
             await asyncio.to_thread(vad.controlla_salute_audio)
             await asyncio.to_thread(tools.controlla_promemoria_scaduti)
@@ -728,6 +768,9 @@ class Orchestrator:
                 if ev.kind == "shutdown":
                     await self._execute_shutdown()
                     break
+                if ev.kind == "emergency_stop":
+                    await self._handle_emergency_stop()
+                    continue
                 if ev.kind == "hotkey_toggle":
                     self._handle_hotkey_toggle()
                 elif ev.kind == "mic_toggle":

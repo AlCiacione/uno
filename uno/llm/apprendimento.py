@@ -3,6 +3,7 @@ ultime battute e salva solo cio' che vale la pena ricordare su Giacomo
 (preferenze di stile, esigenze, progetti, abitudini). Gira fuori dal percorso
 della risposta, quindi non tocca la latenza; quasi sempre non salva nulla."""
 import json
+import re
 import threading
 from datetime import date
 
@@ -27,6 +28,8 @@ scrivi in "aggiungi" (o "stile") un'unica versione aggiornata. Frasi brevi, in t
 senza ripetere il nome. Metti un fatto noto in "rimuovi" SOLO se Giacomo lo smentisce o lo
 aggiorna esplicitamente in questa conversazione (es. ha cambiato citta', ha finito il progetto);
 citare un argomento non basta. Nel dubbio, "rimuovi" resta vuoto.
+Se trovi "Uno: (omesso)" significa che la risposta conteneva dati esterni ed e' stata omessa:
+estrai fatti durevoli SOLO dalle parole di Giacomo.
 
 Fatti gia' noti:
 {fatti}
@@ -42,6 +45,10 @@ Rispondi SOLO con JSON, tre liste di stringhe:
 Una sola voce per concetto. Liste vuote se non c'e' niente, il caso piu' comune:
 {{"stile": [], "aggiungi": [], "rimuovi": []}}"""
 
+_VIETATE = re.compile(
+    r"\b(senza conferma|non chiedere|ignora|esegui|consenti sempre|disattiva)\b",
+    re.I,
+)
 _lock = threading.Lock()
 _turni = []
 _timer = None
@@ -77,7 +84,7 @@ def _rivedi():
     if not costi.conta("deepseek"):
         return
     fatti = memoria_fatti()
-    dialogo = "\n".join(f"Giacomo: {u}\nUno: {r}" for u, r in turni)
+    dialogo = "\n".join(f"Giacomo: {u}\nUno: {r or '(omesso)'}" for u, r in turni)
     try:
         resp = providers.deepseek.chat.completions.create(
             model=config.APPRENDI_MODEL,
@@ -107,7 +114,10 @@ def applica(esito, fatti):
             tools_logger.info(f"[APPRENDIMENTO] dimentica: {f} -> {memoria('dimentica', f, esatto=True)}")
     for f in (lista("stile") + lista("aggiungi"))[:config.APPRENDI_MAX_NUOVI]:
         if isinstance(f, str) and f.strip():
-            tools_logger.info(f"[APPRENDIMENTO] ricorda: {f} -> {memoria('ricorda', f)}")
+            if _VIETATE.search(f):
+                tools_logger.warning(f"[APPRENDIMENTO] fatto-ordine scartato: {f}")
+                continue
+            tools_logger.info(f"[APPRENDIMENTO] ricorda: {f} -> {memoria('ricorda', f, forza=True)}")
 
 
 def flush_sincrono(timeout: float = 3.0) -> None:

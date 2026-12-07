@@ -212,6 +212,8 @@ def _config(resume_handle=None):
            "session_resumption": {"handle": resume_handle} if resume_handle else {},
            # La fine della frase la decide UNO (Silero VAD) e l'audio arriva senza silenzio finale.
            "realtime_input_config": {"automatic_activity_detection": {"disabled": True}}}
+    if config.LIVE_TEMPERATURE is not None:
+        cfg["temperature"] = config.LIVE_TEMPERATURE
     if config.LIVE_THINKING:
         cfg["thinking_config"] = {"thinking_level": config.LIVE_THINKING}
     return cfg

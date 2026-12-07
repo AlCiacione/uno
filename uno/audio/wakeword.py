@@ -7,6 +7,7 @@ import numpy as np
 import onnxruntime as ort
 
 from .. import config
+from ..core import state
 from ..logging_setup import logger
 
 class WakeWordDetector:
@@ -45,6 +46,8 @@ class WakeWordDetector:
             logger.info(
                 f"[WAKEWORD] modelli ONNX non trovati in {self.models_dir}: wake-word disattivato (F8 attivo)"
             )
+            if config.WAKEWORD_ENABLED:
+                state.segnala("wakeword_ko", "Wake-word non disponibile, usa F8", "avviso")
             return
 
         try:
@@ -57,10 +60,13 @@ class WakeWordDetector:
             self._emb_in = self._emb_sess.get_inputs()[0].name
             self._ww_in = self._ww_sess.get_inputs()[0].name
             self.available = True
+            state.risolvi("wakeword_ko")
             logger.info(f"[WAKEWORD] modello caricato: {os.path.basename(self.model_path)}")
         except Exception as e:
             logger.warning(f"[WAKEWORD] caricamento ONNX fallito: {e}")
             self.available = False
+            if config.WAKEWORD_ENABLED:
+                state.segnala("wakeword_ko", "Wake-word non disponibile, usa F8", "avviso")
 
     def reset(self) -> None:
         self._audio_buf = np.zeros(0, dtype=np.int16)

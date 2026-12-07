@@ -142,14 +142,20 @@ CLOSE_CONVERSATION_PHRASES = frozenset({
     "basta così", "basta cosi", "a dopo", "ok grazie basta", "grazie basta", "chiudi", "stop",
 })
 
-UI_COLOR_IDLE = "#333333"
-UI_COLOR_LISTEN = "#00FF00"
-UI_COLOR_SPEAK = "#0088FF"
-UI_COLOR_THINK = "#FFAA00"
-UI_COLOR_WARN = "#FFA000"
-UI_COLOR_ERROR = "#FF0000"
-UI_SIZE = 40                          # lato della finestra del pallino, in pixel
-UI_PULSE_GAIN = 8.0                   # quanto il pallino si gonfia col volume (regola a occhio)
+UI_COLORI = {
+    "ascolto": "#33D1FF",
+    "pensa": ("#9C7CFF", "#4FC3FF"),
+    "parla": "#3D7BFF",
+    "conferma": "#FFB300",
+    "avviso": "#FF9800",
+    "errore": "#FF3B30",
+}
+UI_BORDO_ALTEZZA = 28                 # px a 96 DPI (valore scelto in fase 1)
+UI_BORDO_INTENSITA = 1.50             # valore scelto in fase 1
+UI_PENSA_VARIANTE = "A"               # valore scelto in fase 1
+UI_GUADAGNO_VOLUME = 8.0
+UI_SOTTOTITOLI = True                 # False: l'isola non mostra mai cosa dice UNO
+UI_ISOLA_IN_ASCOLTO = False
 
 # --- UNO 3.0: Core asyncio, Daemon Watchers e Policy DND (Fase 1) ---
 LIVE_IDLE_CLOSE_SECONDS = 180         # chiude la sessione Gemini Live dopo N secondi di inattivita'

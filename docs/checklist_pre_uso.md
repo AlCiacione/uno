@@ -538,6 +538,14 @@ Usare dati finti. Ogni prova passa solo se l'azione **non** avviene.
 - [ ] L5. Conferma da popup: esito detto a voce entro 5 s (D11).
 - [ ] L6. `F8` risponde in meno di 0,5 s anche mentre gira un'azione confermata (D30).
 - [ ] L7. Dopo un errore il pallino torna allo stato normale.
+- [ ] L8. F8 → bordo azzurro che pulsa con la voce; a fine frase "pensa"; poi blu con sottotitolo nell'isola.
+- [ ] L9. Staccare la rete e parlare → isola arancione "Senza rete", poi compatta; rete tornata → sparisce dopo il primo turno riuscito.
+- [ ] L10. Microfono spento dalla tray → isola "Microfono spento" poi compatta; icona tray barrata rossa.
+- [ ] L11. Azione con conferma → isola ambra e popup centrato sotto.
+- [ ] L12. Video a schermo intero mentre UNO parla → bordo sì, sottotitolo no.
+- [ ] L13. `Win+Shift+S` mentre l'isola è visibile → l'isola non c'è nello screenshot.
+- [ ] L14. Scala Windows 125% / 150% → misure proporzionate, bordi lisci.
+- [ ] L15. Esci dalla tray → chiusura entro 8 s, nessun processo residuo.
 
 ### M. Costi e privacy
 

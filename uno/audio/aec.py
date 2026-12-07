@@ -83,6 +83,7 @@ class WebRTCAEC:
             self._win_frames = 0
             self._win_errors = 0
             self.enabled = True
+        state.risolvi("aec_spento")
         return True
 
     def _eval_window_locked(self) -> bool:
@@ -112,7 +113,7 @@ class WebRTCAEC:
             )
         metrica("aec_errore", op=op, err=f"{type(exc).__name__}: {exc!r}", count=count)
         if disabilitato:
-            state.set_status(config.UI_COLOR_WARN)
+            state.segnala("aec_spento", "Cancellazione eco spenta", "avviso")
             logger.warning("[AEC] troppi errori (>10% in 10s): AEC disattivato")
 
     def feed_reverse_24k(self, frame_240: np.ndarray, dac_time: float | None = None) -> None:

@@ -460,7 +460,7 @@ Obiettivo: parlare a UNO senza cuffie e senza tasti, con numeri che dicono se fu
 2. In `process_input_frame`: se `state.mic_off`, azzerare `state.mic_level = 0.0`, svuotare `_cap_buf`/`_prebuffer`/`_barge_reset()` e uscire. Lo stream resta aperto (riaccensione immediata).
 3. In `stream_utterance_with_vad`: controllare `not state.mic_off` nel loop.
 4. **Controlli:** menu "Microfono spento", scorciatoia `Ctrl+Alt+M` (`<ctrl>+<alt>+m`, verificata su `pynput`), comando vocale `pc("microfono_off")`. Riaccensione solo da menu o scorciatoia.
-5. **Pallino (`status_ui.py`):** wake-word attiva → anello verde sottile; `mic_off` → anello rosso + barra diagonale (distinto da `muted` che usa bordo grigio); `mic_assente` → rosso lampeggiante lento. Muto e `mic_off` restano indipendenti.
+5. **Indicatore di stato (superato dal nuovo indicatore in [piano_indicatore_stato.md](piano_indicatore_stato.md)):** il vecchio pallino (`status_ui.py`) è sostituito da bordo luminoso + isola + icona nella tray (`tray.py`). Muto e `mic_off` restano indipendenti.
 
 **Test.** Con `mic_off`, 100 frame con voce non producono eventi; attivare `mic_off` durante `is_speaking == True` chiude `stream_utterance_with_vad` entro 0,2 s (niente hang da 180 s).
 
@@ -640,8 +640,8 @@ Fuori da questo piano. Valutato solo dopo 1 settimana reale con `metriche.jsonl`
 ## E3. Avvio automatico, arresto d'emergenza, avviso visivo, riavvio e watchdog
 
 - **F84 (avvio con Windows):** `uno/autostart.py` (`uno-autostart = "uno.autostart:main"` con `on`/`off`/`stato`) scrive `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\UNO` puntando a `pythonw.exe` + `uno_avvio.pyw` con **entrambi i percorsi tra virgolette** (spazio in `uno 3.0`). Prerequisito D25 già chiuso in A1.
-- **F67 (arresto d'emergenza):** scorciatoia `<ctrl>+<alt>+<esc>` (verificata su `pynput`) + voce di menu "Ferma tutto". Nella callback della hotkey: subito `state.stop_event.set()` + `tts.drain_pending()`, poi evento `Priority.CRITICAL_STOP`, `"emergency_stop"` che ferma `_conversazione`, chiama `worker.shutdown()`, `security.clear_pending_actions()`, `browser_cdp.close_browser()`, `live.chiudi()`, earcon `"barge"`, pallino grigio, log `"ARRESTO D'EMERGENZA"`.
-- **F45 (avviso visivo):** `state.push_avviso_ui(testo)` (coda limitata drop-oldest) quando un avviso va in `CODA`/`SUONO_E_CODA`; pallino arancione lampeggiante + tooltip/elenco posizionato sotto eventuale popup WYHIWR (niente sovrapposizione).
+- **F67 (arresto d'emergenza):** scorciatoia `<ctrl>+<alt>+<esc>` (verificata su `pynput`) + voce di menu "Ferma tutto". Nella callback della hotkey: subito `state.stop_event.set()` + `tts.drain_pending()`, poi evento `Priority.CRITICAL_STOP`, `"emergency_stop"` che ferma `_conversazione`, chiama `worker.shutdown()`, `security.clear_pending_actions()`, `browser_cdp.close_browser()`, `live.chiudi()`, earcon `"barge"`, bordo e isola spenti, log `"ARRESTO D'EMERGENZA"`.
+- **F45 (avviso visivo):** condizione `avviso` nell'isola + tooltip della tray quando un avviso va in `CODA`/`SUONO_E_CODA`.
 - **F82, F83 (menu, ultimo turno, Riavvia):** voci di menu complete; "Ultimo turno" mostra le ultime 5 coppie di `live.history`. **"Riavvia" (fix Windows):** shutdown pulito → `ctypes.windll.kernel32.CloseHandle(main._mutex)` → `subprocess.Popen([sys.executable, "-m", "uno.main"], cwd=repo_root, close_fds=True, creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)` → uscita. (**Mai `os.execv`**, che su Windows si schianta su mutex, `.exe` e spazi!)
 - **F85 (errori nei thread e watchdog):** `sys.excepthook` + `threading.excepthook` + **`root.report_callback_exception`** (Tkinter sotto `pythonw.exe` ingoia le eccezioni senza passare da `sys.excepthook`). Watchdog in `main` sul battito `_maintenance_loop` (30 s, disattivato se `_quit_requested`) → log + riavvio via `Popen` sopra.
 

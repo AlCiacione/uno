@@ -13,6 +13,7 @@ from .core.orchestrator import Orchestrator
 from .llm import apprendimento, live
 from .logging_setup import logger
 from .tools import browser_cdp, tools, ui_control
+from .ui.overlay_win32 import abilita_dpi_awareness
 from .ui.status_ui import StatusUI
 
 
@@ -86,6 +87,7 @@ def main():
     })
     listener.start()
 
+    abilita_dpi_awareness()
     ui_app = StatusUI(on_quit=orch.stop)
     state.ui_app = ui_app
 
@@ -98,6 +100,8 @@ def main():
     orch.add_shutdown_hook(vad.stop_audio_stream)
     orch.add_shutdown_hook(tts.drain_pending)
     orch.add_shutdown_hook(tts.stop_worker)
+    if hasattr(ui_app, "stop_tray"):
+        orch.add_shutdown_hook(ui_app.stop_tray)
     orch.add_shutdown_hook(ui_app.request_quit)
 
     ui_app.run()

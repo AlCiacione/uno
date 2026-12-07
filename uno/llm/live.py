@@ -143,11 +143,11 @@ def _e_errore_chiave(e: BaseException) -> bool:
 
 
 ERRORI_LIVE = {
-    "rete": ("Sono senza rete.", config.UI_COLOR_WARN, True),
-    "chiave": ("La chiave di Gemini non funziona.", config.UI_COLOR_ERROR, False),
-    "quota": ("Ho finito la quota di Gemini per ora.", config.UI_COLOR_ERROR, False),
-    "server": ("Google non risponde, riprovo.", config.UI_COLOR_WARN, True),
-    "altro": ("Qualcosa non va con Live, guarda il log.", config.UI_COLOR_ERROR, True),
+    "rete": ("Sono senza rete.", "Senza rete", "avviso", True),
+    "chiave": ("La chiave di Gemini non funziona.", "Chiave Gemini non valida", "errore", False),
+    "quota": ("Ho finito la quota di Gemini per ora.", "Quota Gemini finita", "errore", False),
+    "server": ("Google non risponde, riprovo.", "Google non risponde", "avviso", True),
+    "altro": ("Qualcosa non va con Live, guarda il log.", "Errore Live", "errore", True),
 }
 
 
@@ -385,8 +385,10 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                 await _sessione.send_tool_response(function_responses=risposte)
                 for fid, _ in gruppo:
                     pending_tools.pop(fid, None)
-                if not pending_tools and tools_attivi is not None:
-                    tools_attivi.clear()
+                if not pending_tools:
+                    state.tool_in_corso = False
+                    if tools_attivi is not None:
+                        tools_attivi.clear()
 
         sender_task = asyncio.create_task(_invia_stream()) if chunk_queue is not None else None
         try:
@@ -415,8 +417,10 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                             t = pending_tools.pop(cid, None)
                             if t is not None:
                                 t.cancel()
-                        if not pending_tools and tools_attivi is not None:
-                            tools_attivi.clear()
+                        if not pending_tools:
+                            state.tool_in_corso = False
+                            if tools_attivi is not None:
+                                tools_attivi.clear()
                     if r.tool_call:
                         if not parlato:  # tool lento e ancora nessuna parola: battuta d'attesa
                             for fc in r.tool_call.function_calls:
@@ -453,8 +457,10 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                                 t = asyncio.create_task(_esegui_dopo(tc, list(deps)))
                                 pending_tools[fc.id] = t
                                 deps = [t]
-                        if pending_tools and tools_attivi is not None:
-                            tools_attivi.set()
+                        if pending_tools:
+                            state.tool_in_corso = True
+                            if tools_attivi is not None:
+                                tools_attivi.set()
                         if invio is None or invio.done():
                             invio = asyncio.create_task(_rispondi())
                         continue
@@ -505,6 +511,7 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
             await _chiudi(dimentica=interrotto)
             raise
         finally:
+            state.tool_in_corso = False
             if tools_attivi is not None:
                 tools_attivi.clear()
             if sender_task is not None:
@@ -630,10 +637,19 @@ def _riprendi(prima, gen):
 
 
 def solo_audio(eventi):
-    """Solo i blocchi audio degli eventi; chiuderlo chiude anche il turno."""
+    """Solo i blocchi audio degli eventi; aggiorna state.sottotitolo e chiude il turno alla fine."""
+    azzerato = False
     try:
         for tipo, dato in eventi:
-            if tipo == "audio":
+            if tipo == "testo" and dato:
+                pezzo = str(dato)
+                if not azzerato:
+                    state.sottotitolo = pezzo
+                    azzerato = True
+                else:
+                    state.sottotitolo += pezzo
+                state.sottotitolo_ts = time.monotonic()
+            elif tipo == "audio":
                 yield dato
     finally:
         eventi.close()

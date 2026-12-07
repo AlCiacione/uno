@@ -18,6 +18,12 @@ from .events import Event, EventBus, Priority
 from .policy import Consegna, PolicyEngine
 
 
+def _risolvi_errori_live() -> None:
+    """Rimuove gli errori/avvisi transitori di Live quando un turno va a buon fine."""
+    for codice in ("live_rete", "live_server", "live_quota", "live_altro"):
+        state.risolvi(codice)
+
+
 def _e_frase_chiusura(testo: str) -> bool:
     """True se `testo` (senza punteggiatura/spazi extra) coincide con una frase di chiusura."""
     norm = " ".join(re.sub(r"[^\w\s]", "", (testo or "").lower()).split())
@@ -64,7 +70,6 @@ def run_interaction_cycle(
             state.phase = state.AgentPhase.LISTENING
             if bip and prebuffer is None and not da_wakeword:
                 earcon.play("ascolto")
-            state.set_status(config.UI_COLOR_LISTEN)
             live.prepara()  # pre-warm on-demand mentre l'utente parla
 
             chunk_q: queue.Queue = queue.Queue()
@@ -84,6 +89,8 @@ def run_interaction_cycle(
                         da_wakeword=da_wakeword,
                     )
                     state.timing["fine_parlato"] = time.perf_counter()
+                    if spoke_flag["ok"] and not state.stop_event.is_set():
+                        state.phase = state.AgentPhase.THINKING
                 finally:
                     chunk_q.put(None)
 
@@ -95,11 +102,11 @@ def run_interaction_cycle(
                     esito_turno = "interrotto"
                     prod.join(timeout=1.0)
                     return False
+                _risolvi_errori_live()
                 now = time.perf_counter()
                 state.timing.setdefault("fine_parlato", now)
                 state.timing["primo_audio_live"] = now
                 state.phase = state.AgentPhase.SPEAKING
-                state.set_status(config.UI_COLOR_SPEAK)
                 state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
                 speech_enqueued = True
                 esito_turno = "ok"
@@ -109,10 +116,10 @@ def run_interaction_cycle(
                 prod.join(timeout=1.0)
                 tipo = getattr(e, "tipo", None) or live.classifica_errore(e)
                 if not live.disponibile():
-                    frase, colore, _ = live.ERRORI_LIVE.get(tipo, live.ERRORI_LIVE["altro"])
+                    frase, testo_breve, livello, _ = live.ERRORI_LIVE.get(tipo, live.ERRORI_LIVE["altro"])
                     if tipo not in ("chiave", "quota"):
                         frase = live.motivo_non_disponibile() or frase
-                    state.set_status(colore)
+                    state.segnala(f"live_{tipo}", testo_breve, livello)
                     tts.say(frase)
                     speech_enqueued = True
                     return False
@@ -122,15 +129,15 @@ def run_interaction_cycle(
                 if not spoke_flag["ok"]:
                     esito_turno = "silenzio"
                     return False
-                frase, colore, retryable = live.ERRORI_LIVE.get(tipo, live.ERRORI_LIVE["altro"])
+                frase, testo_breve, livello, retryable = live.ERRORI_LIVE.get(tipo, live.ERRORI_LIVE["altro"])
                 logger.warning(f"[LIVE] turno stream fallito ({tipo}): {e}")
-                state.set_status(colore)
+                state.segnala(f"live_{tipo}", testo_breve, livello)
                 tts.say(frase)
                 speech_enqueued = True
                 return retryable
 
         except Exception as e:
-            state.set_status(config.UI_COLOR_ERROR)
+            state.segnala("live_altro", "Errore nel turno", "errore")
             logger.error(f"Ciclo fallito: {e}")
         finally:
             if speech_enqueued:
@@ -142,8 +149,6 @@ def run_interaction_cycle(
                 except Exception:
                     pass
             state.phase = state.AgentPhase.IDLE
-            if state.stop_event.is_set():
-                state.set_status(config.UI_COLOR_IDLE)
             if "primo_audio_live" in state.timing:
                 _log_latency()
                 lat = max(0.0, state.timing["primo_audio_live"] - state.timing["fine_parlato"])
@@ -160,7 +165,6 @@ def _default_proactive_speak(text: str) -> None:
     tts.drain_pending()
     prev_phase = state.phase
     state.phase = state.AgentPhase.SPEAKING
-    state.set_status(config.UI_COLOR_SPEAK)
     fatto = threading.Event()
     try:
         earcon.play("promemoria")
@@ -169,7 +173,6 @@ def _default_proactive_speak(text: str) -> None:
             fatto.wait(timeout=10.0 + len(text) / 10.0)
     finally:
         state.phase = prev_phase if prev_phase == state.AgentPhase.CONFIRMING else state.AgentPhase.IDLE
-        state.set_status(config.UI_COLOR_IDLE)
 
 
 def run_system_turn(text: str, speak_fn=None) -> bool:
@@ -184,10 +187,9 @@ def run_system_turn(text: str, speak_fn=None) -> bool:
         speech_enqueued = False
         try:
             state.phase = state.AgentPhase.THINKING
-            state.set_status(config.UI_COLOR_THINK)
             eventi = live.avvia_sistema(text)
+            _risolvi_errori_live()
             state.phase = state.AgentPhase.SPEAKING
-            state.set_status(config.UI_COLOR_SPEAK)
             state.tts_queue.put(("live", tts.Flusso(live.solo_audio(eventi)), None))
             speech_enqueued = True
             return True
@@ -196,7 +198,7 @@ def run_system_turn(text: str, speak_fn=None) -> bool:
             (speak_fn or _default_proactive_speak)(text[:300])
             return True
         except Exception as e:
-            state.set_status(config.UI_COLOR_ERROR)
+            state.segnala("live_altro", "Errore nel turno", "errore")
             logger.error(f"Turno sistema fallito: {e}")
             return False
         finally:
@@ -209,7 +211,6 @@ def run_system_turn(text: str, speak_fn=None) -> bool:
                 except Exception:
                     pass
             state.phase = state.AgentPhase.IDLE
-            state.set_status(config.UI_COLOR_IDLE)
 
 
 class Orchestrator:
@@ -334,12 +335,10 @@ class Orchestrator:
                     self._conversazione.clear()
                     earcon.play("barge")
                     state.phase = state.AgentPhase.IDLE
-                    state.set_status(config.UI_COLOR_IDLE)
                     break
                 if not live.disponibile() and gen == self._generazione:
                     self._conversazione.clear()
                     state.phase = state.AgentPhase.IDLE
-                    state.set_status(config.UI_COLOR_ERROR)
                     return
                 if self._drain_letture(attivo):
                     zitto_da = time.monotonic()
@@ -350,7 +349,6 @@ class Orchestrator:
                     self._conversazione.clear()
                     earcon.play("barge")
                     state.phase = state.AgentPhase.IDLE
-                    state.set_status(config.UI_COLOR_IDLE)
         finally:
             if not self._conversazione.is_set():
                 while True:
@@ -367,7 +365,8 @@ class Orchestrator:
         if not live.disponibile():
             state.stop_event.clear()
             tts.drain_pending()
-            state.set_status(config.UI_COLOR_ERROR)
+            codice = "live_chiave" if (not config.GEMINI_API_KEY or live._chiave_errata) else "live_quota"
+            state.segnala(codice, live.motivo_non_disponibile() or "Live non disponibile", "errore")
             tts.say(live.motivo_non_disponibile())
             return
         self._generazione += 1
@@ -386,7 +385,6 @@ class Orchestrator:
             tts.drain_pending()
             earcon.play("barge")
             state.phase = state.AgentPhase.IDLE
-            state.set_status(config.UI_COLOR_IDLE)
         else:
             if state.phase == state.AgentPhase.SPEAKING:
                 state.stop_event.set()
@@ -410,7 +408,6 @@ class Orchestrator:
             tts.drain_pending()
             earcon.play("barge")
             state.phase = state.AgentPhase.IDLE
-            state.set_status(config.UI_COLOR_IDLE)
 
     def _handle_wakeword(self, ev: Event | None = None) -> None:
         if live.disponibile():
@@ -504,7 +501,6 @@ class Orchestrator:
                 allow_always=(decision == "allow_always"),
             )
             state.phase = state.AgentPhase.IDLE
-            state.set_status(config.UI_COLOR_IDLE)
             text = str(msg or "").strip()
             is_reset = (payload.get("tool_name") == "nuova_sessione") or text.startswith("Nuova sessione")
             if live.sessione_attiva() and not is_reset:
@@ -523,7 +519,6 @@ class Orchestrator:
             if live.sessione_attiva():
                 live.accoda_contesto(f"[CONFERMA UI ANNULLATA] {cancel_msg}")
             state.phase = state.AgentPhase.IDLE
-            state.set_status(config.UI_COLOR_IDLE)
 
     async def _handle_reset_session(self) -> None:
         if self._azione_lock is not None:
@@ -545,7 +540,6 @@ class Orchestrator:
         await asyncio.to_thread(live.azzera)  # niente handle di ripresa ne' history: sessione nuova davvero
         state.reset_taint()
         state.phase = state.AgentPhase.IDLE
-        state.set_status(config.UI_COLOR_IDLE)
         await asyncio.to_thread(self._speak_blocking, "Sessione azzerata.")
 
     async def _handle_proactive(self, ev: Event) -> None:

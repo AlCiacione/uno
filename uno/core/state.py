@@ -1,8 +1,10 @@
 """Stato condiviso in-process tra i thread di UNO: code audio/TTS, flag di controllo e metriche di latenza."""
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 import queue
 import threading
+import time
 
 
 class AgentPhase(str, Enum):
@@ -49,11 +51,14 @@ tts_queue = queue.Queue(maxsize=3)    # frasi in attesa di riproduzione (formato
 muted = False                         # menu UI: silenzia voce e suoni
 mic_off = False                       # menu/hotkey/tool: microfono spento (stream resta aperto)
 mic_assente = False                   # True se all'avvio o dopo scollegamento manca il microfono
-mic_level = 0.0                       # RMS dell'ultimo blocco microfono (pallino pulsante)
+mic_level = 0.0                       # RMS dell'ultimo blocco microfono (bordo/isola)
 tts_level = 0.0                       # RMS dell'ultimo blocco di voce riprodotto
 timing = {}                           # misure di latenza del ciclo corrente (main.py / tts.py)
 turno_utente = 0                      # contatore dei messaggi di Giacomo (per il tool 'conferma')
 testo_utente = ""                     # testo dell'ultimo messaggio di Giacomo
+sottotitolo = ""                      # testo detto da UNO nel turno corrente (o appena concluso)
+sottotitolo_ts = 0.0                  # monotonic timestamp dell'ultimo aggiornamento di sottotitolo
+tool_in_corso = False                 # True mentre Live sta eseguendo uno o piu' tool nel turno
 # --- Stato taint e sicurezza ------------------------------------------------
 _taint_lock = threading.Lock()
 turno_tainted = False                 # True se la sessione ha letto dati esterni non fidati
@@ -62,10 +67,11 @@ session_read_snippets: list[str] = [] # ultimi contenuti di file locali letti (a
 tainted_outbound_count = 0            # chiamate outbound effettuate nel turno tainted corrente
 outbound_testi: list[str] = []        # testi usciti in contesto tainted (segreti spezzati in piu' chiamate)
 
-# --- Pub-sub verso la UI Tkinter (thread-safe) ---
+# --- Pub-sub e condizioni verso la UI (thread-safe) -------------------------
 ui_app = None                         # riferimento all'app UI, None finche' non e' avviata
-_ui_status_queue = queue.Queue(maxsize=16)   # colori di stato in attesa di essere applicati dal main thread
 _ui_wyhiwr_queue = queue.Queue(maxsize=8)    # payload popup WYHIWR (dict=mostra, None=chiudi)
+_condizioni_lock = threading.Lock()
+condizioni: dict[str, tuple[str, str, float, str]] = {}  # codice -> (livello, testo, da_quando, ora_hhmm)
 
 # --- Stato UNO 3.0 (core asyncio) ---
 pc_state = PCState()
@@ -73,25 +79,31 @@ phase = AgentPhase.IDLE
 event_bus = None
 
 
-def set_status(color_hex):
-    """Chiamabile da qualunque thread: accoda il colore, non tocca Tkinter."""
-    if ui_app is None:
-        return
-    try:
-        _ui_status_queue.put_nowait(color_hex)
-    except Exception:
-        pass
+def segnala(codice: str, testo: str, livello: str = "avviso") -> None:
+    """Attiva una condizione persistente in UI; preserva timestamp originale se gia' attiva."""
+    with _condizioni_lock:
+        esistente = condizioni.get(codice)
+        if esistente is not None and esistente[0] == livello and esistente[1] == testo:
+            return
+        condizioni[codice] = (livello, testo, time.monotonic(), datetime.now().strftime("%H:%M"))
 
 
-def poll_status():
-    """Consumato dal main thread (UI) per applicare i colori in coda."""
-    colors = []
-    try:
-        while True:
-            colors.append(_ui_status_queue.get_nowait())
-    except queue.Empty:
-        pass
-    return colors
+def risolvi(codice: str) -> None:
+    """Rimuove una condizione persistente risolta."""
+    with _condizioni_lock:
+        condizioni.pop(codice, None)
+
+
+def condizioni_attive() -> list[tuple[str, str, str, float, str]]:
+    """Restituisce uno snapshot [(codice, livello, testo, da_quando, ora_hhmm), ...]."""
+    with _condizioni_lock:
+        return [(c, lv, txt, ts, ora) for c, (lv, txt, ts, ora) in condizioni.items()]
+
+
+def pulisci_condizioni() -> None:
+    """Svuota tutte le condizioni attive (uso test)."""
+    with _condizioni_lock:
+        condizioni.clear()
 
 
 def push_wyhiwr_ui(payload: dict | None) -> None:

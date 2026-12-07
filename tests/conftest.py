@@ -28,8 +28,11 @@ def _reset_module_states() -> None:
     state.timing.clear()
     _drain_queue(state.audio_queue)
     _drain_queue(state.tts_queue)
-    _drain_queue(state._ui_status_queue)
     _drain_queue(state._ui_wyhiwr_queue)
+    state.pulisci_condizioni()
+    state.sottotitolo = ""
+    state.sottotitolo_ts = 0.0
+    state.tool_in_corso = False
 
     security.clear_pending_actions()
     state.reset_taint()
@@ -87,6 +90,9 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
         "tts_level": state.tts_level,
         "turno_utente": state.turno_utente,
         "testo_utente": state.testo_utente,
+        "sottotitolo": state.sottotitolo,
+        "sottotitolo_ts": state.sottotitolo_ts,
+        "tool_in_corso": state.tool_in_corso,
         "turno_tainted": state.turno_tainted,
         "ui_app": state.ui_app,
         "event_bus": state.event_bus,

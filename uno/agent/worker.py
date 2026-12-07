@@ -1,6 +1,5 @@
 """Worker asincrono in background per comandi shell e task lenti (> 2s)."""
 from dataclasses import dataclass
-from datetime import date
 import subprocess
 import threading
 import uuid
@@ -24,32 +23,18 @@ class WorkerJob:
 class BackgroundWorker:
     """Gestisce esecuzioni lente in background con cap concorrenza, cap giornaliero e cleanup."""
 
-    def __init__(
-        self,
-        max_concurrent: int | None = None,
-        max_per_day: int | None = None,
-    ):
+    def __init__(self, max_concurrent: int | None = None):
         self.max_concurrent = max_concurrent if max_concurrent is not None else config.WORKER_MAX_CONCURRENT
-        self.max_per_day = max_per_day if max_per_day is not None else config.WORKER_MAX_PER_DAY
         self._lock = threading.Lock()
         self._jobs: dict[str, WorkerJob] = {}
-        self._day = date.today().isoformat()
-        self._day_count = 0
 
     def _check_and_reserve(self) -> str | None:
-        today = date.today().isoformat()
         with self._lock:
-            if today != self._day:
-                self._day = today
-                self._day_count = 0
             running = sum(1 for j in self._jobs.values() if j.status == "running")
             if running >= self.max_concurrent:
                 return f"Troppi task in background attivi (max {self.max_concurrent}). Attendi o annullane uno."
-            if self._day_count >= self.max_per_day:
-                return f"Limite giornaliero task in background raggiunto ({self.max_per_day})."
-            if self.max_per_day == config.WORKER_MAX_PER_DAY and not costi.conta("task"):
-                return f"Limite giornaliero task in background raggiunto ({self.max_per_day})."
-            self._day_count += 1
+            if not costi.conta("task"):
+                return f"Limite giornaliero task in background raggiunto ({config.TETTI_GIORNO.get('task')})."
             return None
 
     def _emit_result(self, job: WorkerJob) -> None:
@@ -212,8 +197,6 @@ class BackgroundWorker:
         self.shutdown()
         with self._lock:
             self._jobs.clear()
-            self._day = date.today().isoformat()
-            self._day_count = 0
 
     def shutdown(self) -> None:
         with self._lock:

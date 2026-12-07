@@ -15,11 +15,7 @@ def _risponde(testo):
     state.turno_tainted = False
 
 
-def test_file_paths_and_sandbox_crud(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
-
+def test_file_paths_and_sandbox_crud(sandbox, tmp_path, monkeypatch):
     # Percorsi fuori dalla cartella utente bloccati; relativi = sandbox.
     assert fp.file("leggi", r"C:\Windows\win.ini").startswith("Errore file")
     assert fp._risolvi("a/b.txt") == (os.path.join(os.path.realpath(sandbox), "a", "b.txt"), True)
@@ -36,14 +32,11 @@ def test_file_paths_and_sandbox_crud(tmp_path, monkeypatch):
     assert not (sandbox / "b.txt").exists()
 
 
-def test_file_outside_sandbox_requires_confirmation_and_moves_to_trash(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
+def test_file_outside_sandbox_requires_confirmation_and_moves_to_trash(sandbox, tmp_path, monkeypatch):
     fuori = tmp_path / "fuori"
     cestino = tmp_path / "cestino"
-    sandbox.mkdir()
     fuori.mkdir()
 
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
     monkeypatch.setattr(config, "DA_ELIMINARE_DIR", str(cestino))
     monkeypatch.setattr(fp.os, "startfile", lambda p: None, raising=False)
 
@@ -68,13 +61,10 @@ def test_file_outside_sandbox_requires_confirmation_and_moves_to_trash(tmp_path,
 
 
 @pytest.mark.slow
-def test_python_runner_sandbox_matplotlib_and_restrictions(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
+def test_python_runner_sandbox_matplotlib_and_restrictions(sandbox, tmp_path, monkeypatch):
     fuori = tmp_path / "fuori"
-    sandbox.mkdir()
     fuori.mkdir()
 
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
     monkeypatch.setattr(fp.os, "startfile", lambda p: None, raising=False)
 
     assert fp.python("print(6 * 7)").strip() == "42"
@@ -98,10 +88,7 @@ def test_python_runner_sandbox_matplotlib_and_restrictions(tmp_path, monkeypatch
     assert (fuori / "out.txt").exists()
 
 
-def test_python_env_allowlist_hides_api_keys(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
+def test_python_env_allowlist_hides_api_keys(sandbox, tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini")
     monkeypatch.setenv("HF_TOKEN", "hf_secret")
     monkeypatch.setenv("UNO_SERVER_TOKEN", "srv_secret")
@@ -126,12 +113,8 @@ def test_python_env_allowlist_hides_api_keys(tmp_path, monkeypatch):
     assert not any(k.upper().endswith(("_KEY", "_TOKEN", "_ID")) for k in env)
 
 
-def test_python_librerie_requires_single_confirmation_even_when_tainted(tmp_path, monkeypatch):
+def test_python_librerie_requires_single_confirmation_even_when_tainted(sandbox, tmp_path, monkeypatch):
     from uno.tools import dispatcher
-
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
 
     # Untainted: chiede conferma nominando la libreria nel riassunto WYHIWR.
     from uno.core import security
@@ -154,11 +137,8 @@ def test_python_librerie_requires_single_confirmation_even_when_tainted(tmp_path
 
 
 @pytest.mark.parametrize("target", ["", ".", "sandbox"])
-def test_file_elimina_never_deletes_sandbox_root(tmp_path, monkeypatch, target):
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
+def test_file_elimina_never_deletes_sandbox_root(sandbox, tmp_path, monkeypatch, target):
     (sandbox / "keep.txt").write_text("x", encoding="utf-8")
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
     state.turno_tainted = False
 
     res = fp.file("elimina", target)

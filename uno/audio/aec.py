@@ -98,9 +98,6 @@ class WebRTCAEC:
         self._win_errors = 0
         return disabilitato
 
-    def _record_frame_locked(self) -> None:
-        self._win_frames += 1
-
     def _record_error(self, op: str, exc: Exception, delay_ms: int | None = None) -> None:
         with self._lock:
             self._err_count += 1
@@ -139,7 +136,7 @@ class WebRTCAEC:
             with self._lock:
                 if self._apm is None or not self.enabled:
                     return
-                self._record_frame_locked()
+                self._win_frames += 1
                 if dac_time is not None:
                     self._last_dac_time = float(dac_time)
                 self._apm.process_reverse_stream(frame)
@@ -161,7 +158,7 @@ class WebRTCAEC:
             with self._lock:
                 if self._apm is None or not self.enabled:
                     return pcm
-                self._record_frame_locked()
+                self._win_frames += 1
                 if self._last_dac_time is not None and adc_time is not None:
                     delay_ms = int((self._last_dac_time - float(adc_time)) * 1000.0) + int(
                         config.AEC_DELAY_OFFSET_MS

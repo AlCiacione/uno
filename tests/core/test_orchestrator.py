@@ -9,7 +9,7 @@ from uno import config
 from uno.core import state
 from uno.core.events import Event, EventBus, Priority
 from uno.core.orchestrator import Orchestrator
-from uno.core.policy import PolicyEngine
+from uno.core.policy import Consegna, PolicyEngine
 
 
 async def test_event_bus_priority_order_and_threadsafe():
@@ -43,50 +43,48 @@ def test_policy_dnd_conditions(pc_state, phase, muted, expected):
     assert pol.is_dnd_active(pc_state, phase, muted) is expected
 
 
+def _rilascia(pol, **kw):
+    """peek + commit come fa l'orchestratore: testo del riepilogo o None."""
+    res = pol.peek_deferred_ready(**kw)
+    if res is None:
+        return None
+    pol.commit_deferred(res[0], record=True, now=kw.get("now"))
+    return res[1]
+
+
 def test_policy_cooldown_blocks_info_not_urgent():
     pol = PolicyEngine(cooldown_seconds=1800, defer_ttl_seconds=10, release_stable_seconds=0.1)
     t0 = 1000.0
-    free_pc = state.PCState()
+    free = dict(pc_state=state.PCState(), phase=state.AgentPhase.IDLE, muted=False)
 
-    assert pol.can_speak_now(
-        Priority.PROACTIVE_INFO, now=t0, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False
-    )[0]
+    assert pol.come_consegnare(Priority.PROACTIVE_INFO, now=t0, **free) == Consegna.VOCE
     pol.record_spoken(Priority.PROACTIVE_INFO, now=t0)
-
-    ok_info, reason = pol.can_speak_now(
-        Priority.PROACTIVE_INFO, now=t0 + 10, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False
-    )
-    assert not ok_info and reason == "cooldown"
-
-    ok_urg, _ = pol.can_speak_now(
-        Priority.PROACTIVE_URGENT, now=t0 + 10, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False
-    )
-    assert ok_urg
+    assert pol.come_consegnare(Priority.PROACTIVE_INFO, now=t0 + 10, **free) == Consegna.CODA
+    assert pol.come_consegnare(Priority.PROACTIVE_URGENT, now=t0 + 10, **free) == Consegna.VOCE
 
 
 def test_policy_deferred_dedup_stability_and_ttl():
-    free_pc = state.PCState()
+    free = dict(pc_state=state.PCState(), phase=state.AgentPhase.IDLE, muted=False)
     pol = PolicyEngine(cooldown_seconds=0, defer_ttl_seconds=5.0, release_stable_seconds=0.5)
     pol.defer(Event(Priority.PROACTIVE_INFO, "proactive_notice", {"text": "Primo", "key": "k1"}), now=100.0)
     pol.defer(Event(Priority.PROACTIVE_INFO, "proactive_notice", {"text": "Aggiornato", "key": "k1"}), now=101.0)
-    assert pol.deferred_count() == 1
+    assert len(pol._deferred) == 1
 
     # Ancora in fullscreen -> non rilascia info.
-    assert pol.check_deferred_ready(
-        now=102.0, pc_state=state.PCState(is_fullscreen=True), phase=state.AgentPhase.IDLE, muted=False
+    assert _rilascia(
+        pol, now=102.0, pc_state=state.PCState(is_fullscreen=True), phase=state.AgentPhase.IDLE, muted=False
     ) is None
     # Primo check libero avvia la finestra di stabilita'.
-    assert pol.check_deferred_ready(now=102.5, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False) is None
-    assert pol.check_deferred_ready(now=102.7, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False) is None
+    assert _rilascia(pol, now=102.5, **free) is None
+    assert _rilascia(pol, now=102.7, **free) is None
     # Dopo 0.5s di DND libero rilascia.
-    msg = pol.check_deferred_ready(now=103.1, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False)
-    assert msg == "Aggiornato"
-    assert pol.deferred_count() == 0
+    assert _rilascia(pol, now=103.1, **free) == "Aggiornato"
+    assert len(pol._deferred) == 0
 
     # TTL scaduto rimuove l'elemento.
     pol.defer(Event(Priority.PROACTIVE_INFO, "proactive_notice", {"text": "Vecchio", "key": "old"}), now=200.0)
-    assert pol.check_deferred_ready(now=210.0, pc_state=free_pc, phase=state.AgentPhase.IDLE, muted=False) is None
-    assert pol.deferred_count() == 0
+    assert _rilascia(pol, now=210.0, **free) is None
+    assert len(pol._deferred) == 0
 
 
 def test_missing_gemini_key_warns_once_and_does_not_start_conversation(monkeypatch):

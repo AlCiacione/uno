@@ -13,14 +13,11 @@ from uno.tools import tools
 
 
 def test_pensaci_bene_daily_quota_and_fallback_to_hydrogen(tmp_path, monkeypatch):
-    contatore = str(tmp_path / "pensaci_bene.json")
     chiamate = []
 
-    monkeypatch.setattr(pensa, "_CONTATORE", contatore)
     monkeypatch.setattr(config, "GEMINI_API_KEY", "x")
     monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "x")
-    monkeypatch.setattr(config, "PENSA_DEEPSEEK_MAX_GIORNO", 2)
-    monkeypatch.setattr(config, "PENSA_MAX_GIORNO", 1)
+    monkeypatch.setattr(config, "TETTI_GIORNO", {**config.TETTI_GIORNO, "pensa_deepseek": 2, "pensa_hydrogen": 1})
     monkeypatch.setattr(pensa, "_deepseek", lambda d: chiamate.append("d") or "da deepseek")
     monkeypatch.setattr(pensa, "_hydrogen", lambda d: chiamate.append("h") or "da hydrogen")
 
@@ -31,7 +28,6 @@ def test_pensaci_bene_daily_quota_and_fallback_to_hydrogen(tmp_path, monkeypatch
 
 
 def test_pensaci_bene_falls_back_on_deepseek_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(pensa, "_CONTATORE", str(tmp_path / "pensaci_bene.json"))
     monkeypatch.setattr(config, "GEMINI_API_KEY", "x")
     monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "x")
 
@@ -146,29 +142,15 @@ def test_avvia_stream_consumes_until_first_audio_and_raises_live_giu():
 
 
 @pytest.mark.parametrize("col_thinking", [False, True])
-def test_turno_risponde_ai_tool_in_blocco_e_aspetta_idle(monkeypatch, col_thinking):
+def test_turno_risponde_ai_tool_in_blocco_e_aspetta_idle(monkeypatch, col_thinking, live_msg, FakeLiveSession):
     def msg(chiamata=None, **sc):
-        campi = dict(input_transcription=None, output_transcription=None, model_turn=None,
-                     turn_complete=False, interaction_status=None)
-        return SimpleNamespace(
-            tool_call=SimpleNamespace(function_calls=[
-                SimpleNamespace(id=chiamata, name="get_weather", args={"city": chiamata})]) if chiamata else None,
-            go_away=None, server_content=None if chiamata else SimpleNamespace(**{**campi, **sc}))
+        calls = [SimpleNamespace(id=chiamata, name="get_weather", args={"city": chiamata})] if chiamata else None
+        return live_msg(calls, **sc)
 
     def detto(testo):
         return msg(output_transcription=SimpleNamespace(text=testo))
 
-    class Sessione:
-        def __init__(self):
-            self.risposte, self.risposto, self.iniziato = [], asyncio.Event(), False
-
-        async def send_client_content(self, **_):
-            pass
-
-        async def send_tool_response(self, function_responses):
-            self.risposte.append(function_responses)
-            self.risposto.set()
-
+    class Sessione(FakeLiveSession):
         async def receive(self):
             stato = {"interaction_status": "IN_PROGRESS"} if col_thinking else {}
             if not self.iniziato:  # come un socket: il copione non si ripete
@@ -228,7 +210,6 @@ def test_chiudi_se_inattivo_skips_when_turno_lock_acquired(monkeypatch):
 
 
 def test_eventi_uses_extended_timeout_when_tools_active(monkeypatch):
-    import threading
     import time
 
     async def fake_turno(q, testo=None, chunk_queue=None, tools_attivi=None, sistema=False, fine_parlato=None):
@@ -248,31 +229,17 @@ def test_eventi_uses_extended_timeout_when_tools_active(monkeypatch):
     assert time.monotonic() - t0 >= 0.12
 
 
-def test_live_config_custom_vocabulary_and_structured_tool_response(monkeypatch):
+def test_live_config_custom_vocabulary_and_structured_tool_response(monkeypatch, live_msg, FakeLiveSession):
     monkeypatch.setattr(config, "LIVE_CUSTOM_VOCABULARY", ["Ciacio", "Tailscale", "Fluent"])
     cfg = live._config(None)
     assert cfg["input_audio_transcription"] == {"custom_vocabulary": ["Ciacio", "Tailscale", "Fluent"]}
 
     # Verifica che _turno accetti dict strutturato da _esegui_tool
     def msg(chiamata=None, **sc):
-        campi = dict(input_transcription=None, output_transcription=None, model_turn=None,
-                     turn_complete=False, interaction_status=None)
-        return SimpleNamespace(
-            tool_call=SimpleNamespace(function_calls=[
-                SimpleNamespace(id=chiamata, name="shell", args={"argv": ["cmd", "/c", "dir"]})]) if chiamata else None,
-            go_away=None, server_content=None if chiamata else SimpleNamespace(**{**campi, **sc}))
+        calls = [SimpleNamespace(id=chiamata, name="shell", args={"argv": ["cmd", "/c", "dir"]})] if chiamata else None
+        return live_msg(calls, **sc)
 
-    class Sessione:
-        def __init__(self):
-            self.risposte, self.risposto, self.iniziato = [], asyncio.Event(), False
-
-        async def send_client_content(self, **_):
-            pass
-
-        async def send_tool_response(self, function_responses):
-            self.risposte.append(function_responses)
-            self.risposto.set()
-
+    class Sessione(FakeLiveSession):
         async def receive(self):
             if not self.iniziato:
                 self.iniziato = True
@@ -291,27 +258,15 @@ def test_live_config_custom_vocabulary_and_structured_tool_response(monkeypatch)
     assert s.risposte[0][0].response == {"status": "blocked", "retryable": False, "result": "Bloccato"}
 
 
-def test_avvia_sistema_preserves_user_state_reapplies_taint_and_records_only_model_reply(monkeypatch):
-    sent_turns = []
-
-    class Sessione:
-        async def send_client_content(self, turns=None, turn_complete=True):
-            sent_turns.append((turns, turn_complete))
-
-        async def send_tool_response(self, function_responses):
-            pass
-
+def test_avvia_sistema_preserves_user_state_reapplies_taint_and_records_only_model_reply(
+        monkeypatch, live_msg, FakeLiveSession):
+    class Sessione(FakeLiveSession):
         async def receive(self):
-            yield SimpleNamespace(
-                tool_call=None,
-                go_away=None,
-                server_content=SimpleNamespace(
-                    input_transcription=None,
-                    output_transcription=SimpleNamespace(text="Click eseguito."),
-                    model_turn=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x00\x02\x00"))]),
-                    turn_complete=True,
-                    interaction_status="IDLE",
-                ),
+            yield live_msg(
+                output_transcription=SimpleNamespace(text="Click eseguito."),
+                model_turn=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x00\x02\x00"))]),
+                turn_complete=True,
+                interaction_status="IDLE",
             )
 
     async def fake_apri():
@@ -338,32 +293,18 @@ def test_avvia_sistema_preserves_user_state_reapplies_taint_and_records_only_mod
     assert list(live.history) == [{"role": "assistant", "content": "Click eseguito."}]
 
 
-def test_accoda_contesto_attaches_to_next_turn(monkeypatch):
-    sent = []
-
-    class Sessione:
-        async def send_client_content(self, turns=None, turn_complete=True):
-            sent.append(turns)
-
+def test_accoda_contesto_attaches_to_next_turn(monkeypatch, live_msg, FakeLiveSession):
+    class Sessione(FakeLiveSession):
         async def receive(self):
-            yield SimpleNamespace(
-                tool_call=None,
-                go_away=None,
-                server_content=SimpleNamespace(
-                    input_transcription=None,
-                    output_transcription=None,
-                    model_turn=None,
-                    turn_complete=True,
-                    interaction_status="IDLE",
-                ),
-            )
+            yield live_msg(turn_complete=True, interaction_status="IDLE")
 
-    monkeypatch.setattr(live, "_sessione", Sessione())
+    sessione = Sessione()
+    monkeypatch.setattr(live, "_sessione", sessione)
     monkeypatch.setattr(live, "_turno_lock", None)
     live.accoda_contesto("[CONFERMA UI ANNULLATA] annullato")
 
     asyncio.run(asyncio.wait_for(live._turno(queue.Queue(), testo="riprova"), 5))
-    assert "[CONFERMA UI ANNULLATA]" in sent[0][0]["parts"][0]["text"]
+    assert "[CONFERMA UI ANNULLATA]" in sessione.inviati[0][0][0]["parts"][0]["text"]
     assert live._contesto_pendente == []
 
 
@@ -398,32 +339,14 @@ def test_interruzione_non_azzera_la_contaminazione(monkeypatch):
     assert not state.turno_tainted
 
 
-def test_turno_stream_chunks_oversized_audio_and_classifies_live_timeout(monkeypatch):
-    audio_blobs = []
-
-    class Sessione:
-        async def send_client_content(self, **_):
-            pass
-
-        async def send_realtime_input(self, audio=None, **_):
-            if audio is not None:
-                audio_blobs.append(audio.data)
-
+def test_turno_stream_chunks_oversized_audio_and_classifies_live_timeout(monkeypatch, live_msg, FakeLiveSession):
+    class Sessione(FakeLiveSession):
         async def receive(self):
-            yield SimpleNamespace(
-                tool_call=None,
-                go_away=None,
-                server_content=SimpleNamespace(
-                    input_transcription=None,
-                    output_transcription=None,
-                    model_turn=None,
-                    turn_complete=True,
-                    interaction_status="IDLE",
-                ),
-            )
+            yield live_msg(turn_complete=True, interaction_status="IDLE")
 
     state.stop_event.clear()
-    monkeypatch.setattr(live, "_sessione", Sessione())
+    sessione = Sessione()
+    monkeypatch.setattr(live, "_sessione", sessione)
     monkeypatch.setattr(live, "_turno_lock", None)
 
     pcm = np.arange(2000, dtype=np.int16)
@@ -432,8 +355,8 @@ def test_turno_stream_chunks_oversized_audio_and_classifies_live_timeout(monkeyp
     chunk_q.put(None)
 
     asyncio.run(asyncio.wait_for(live._turno(queue.Queue(), chunk_queue=chunk_q), 5))
-    assert len(audio_blobs) == 4
-    assert all(len(b) <= 1024 for b in audio_blobs)
-    assert b"".join(audio_blobs) == pcm.tobytes()
+    assert len(sessione.audio) == 4
+    assert all(len(b) <= 1024 for b in sessione.audio)
+    assert b"".join(sessione.audio) == pcm.tobytes()
     assert live.classifica_errore(TimeoutError("Live non risponde")) == "server"
     assert live.classifica_errore(TimeoutError("Live resta IN_PROGRESS")) == "server"

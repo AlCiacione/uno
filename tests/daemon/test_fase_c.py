@@ -4,7 +4,6 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from uno import config
 from uno.core import security, state
 from uno.core.events import Event, EventBus, Priority
 from uno.core.orchestrator import Orchestrator
@@ -140,7 +139,7 @@ async def test_c3_orchestrator_rilascia_coda_senza_spammare_live():
     await orch._handle_context_transition("utente_tornato")
 
     assert spoken == ["Bentornato. Download pronto"]
-    assert policy.deferred_count() == 0
+    assert len(policy._deferred) == 0
     assert live._contesto_pendente == []
 
 

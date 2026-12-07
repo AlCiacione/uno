@@ -1,4 +1,5 @@
 """Sicurezza deterministica di UNO: blacklist, redactor, anti-esfiltrazione, 3-Tier shell e WYHIWR."""
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import functools
@@ -18,6 +19,7 @@ import urllib.parse
 import uuid
 
 from .. import config
+from ..fileutil import scrivi_json_atomico
 from . import state
 from .events import Priority
 
@@ -188,11 +190,8 @@ _HIGH_ENTROPY_TOKEN = re.compile(r"\b[A-Za-z0-9_+/=]{32,}\b")
 
 
 def _shannon_entropy(s: str) -> float:
-    counts = {}
-    for ch in s:
-        counts[ch] = counts.get(ch, 0) + 1
     n = len(s)
-    return -sum((c / n) * math.log2(c / n) for c in counts.values()) if n else 0.0
+    return -sum((c / n) * math.log2(c / n) for c in Counter(s).values()) if n else 0.0
 
 
 def _has_high_entropy_token(text: str) -> bool:
@@ -483,13 +482,7 @@ def _read_allow_unlocked(path: str) -> set[str]:
 
 
 def _write_allow_unlocked(path: str, items: set[str]) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(sorted(items), f, ensure_ascii=False, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    scrivi_json_atomico(path, sorted(items))
 
 
 def load_shell_allow() -> set[str]:

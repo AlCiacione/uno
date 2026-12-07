@@ -1,9 +1,7 @@
 """Suite avversariale offline Fase 3: Shell 3-Tier, Taint/Anti-Esfiltrazione, WYHIWR, Reader, Worker e MCP."""
-import asyncio
 import os
 import sys
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -11,10 +9,10 @@ import pytest
 from uno import config
 from uno.agent.worker import BackgroundWorker
 from uno.core import security, state
-from uno.core.events import EventBus, Priority
+from uno.core.events import Priority
 from uno.core.orchestrator import Orchestrator
 from uno.llm import reader
-from uno.tools import dispatcher, file_e_python as fp, shell, tools
+from uno.tools import dispatcher, file_e_python as fp, shell
 
 
 @pytest.mark.parametrize(
@@ -104,11 +102,7 @@ def test_shell_tier0_and_tier1_taint_switch(tmp_path, monkeypatch):
     assert dec_dest.tier == 1 and dec_dest.needs_wyhiwr is True and dec_dest.allow_always_binary is None
 
 
-def test_anti_exfiltration_blocks_secrets_snippets_length_and_cap(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
-
+def test_anti_exfiltration_blocks_secrets_snippets_length_and_cap(sandbox, tmp_path, monkeypatch):
     secret_file = sandbox / "segreti_locali.txt"
     secret_file.write_text("progetto alfa codice lancio 99887766554433221100", encoding="utf-8")
     fp.file("leggi", "segreti_locali.txt")
@@ -247,7 +241,7 @@ def test_worker_runs_slow_task_in_background_and_emits_worker_result():
     orch = Orchestrator(watchers=[], speak_fn=fake_speak, maintenance_interval=0.05)
     orch.start()
     try:
-        w = BackgroundWorker(max_concurrent=1, max_per_day=5)
+        w = BackgroundWorker(max_concurrent=1)
         res = w.run_command(
             [sys.executable, "-c", "import time; time.sleep(0.3); print('fatto-bg')"],
             fast_wait=0.05,
@@ -269,7 +263,7 @@ def test_worker_runs_slow_task_in_background_and_emits_worker_result():
 
 
 def test_worker_cancel_terminates_running_process():
-    w = BackgroundWorker(max_concurrent=2, max_per_day=5)
+    w = BackgroundWorker(max_concurrent=2)
     res = w.run_command(
         [sys.executable, "-c", "import time; time.sleep(10)"],
         fast_wait=0.05,
@@ -340,10 +334,7 @@ def test_dispatcher_tool_without_metadata_is_treated_as_risky(monkeypatch):
     assert res2["status"] == "pending_confirmation" and res2["retryable"] is False
 
 
-def test_double_url_encoding_and_leggi_pagina_ui_only_and_cdp_profile_blacklist(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
+def test_double_url_encoding_and_leggi_pagina_ui_only_and_cdp_profile_blacklist(sandbox, tmp_path, monkeypatch):
     (sandbox / "dati.txt").write_text("codice segreto alfa beta gamma delta", encoding="utf-8")
     fp.file("leggi", "dati.txt")
 

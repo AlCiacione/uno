@@ -209,29 +209,14 @@ def test_g2_orchestrator_stops_retry_on_quota_and_retries_on_network(monkeypatch
     assert said[-1] == "Ho finito la quota di Gemini per ora."
 
 
-def test_g1_live_turno_counts_usage_metadata_tokens(monkeypatch):
+def test_g1_live_turno_counts_usage_metadata_tokens(monkeypatch, live_msg, FakeLiveSession):
     monkeypatch.setattr(live, "_battuta", lambda _n: None)
     monkeypatch.setattr(live, "_turno_lock", None)
 
-    def msg(**kw):
-        sc_fields = dict(input_transcription=None, output_transcription=None, model_turn=None,
-                         turn_complete=kw.get("turn_complete", False), interaction_status=None)
-        return SimpleNamespace(
-            tool_call=None,
-            tool_call_cancellation=None,
-            session_resumption_update=None,
-            go_away=None,
-            usage_metadata=kw.get("usage_metadata"),
-            server_content=SimpleNamespace(**sc_fields),
-        )
-
-    class FakeSess:
-        async def send_client_content(self, **_):
-            pass
-
+    class FakeSess(FakeLiveSession):
         async def receive(self):
-            yield msg(usage_metadata=SimpleNamespace(total_token_count=320))
-            yield msg(turn_complete=True, usage_metadata=SimpleNamespace(total_token_count=450))
+            yield live_msg(usage_metadata=SimpleNamespace(total_token_count=320))
+            yield live_msg(turn_complete=True, usage_metadata=SimpleNamespace(total_token_count=450))
 
     monkeypatch.setattr(live, "_sessione", FakeSess())
     q = queue.Queue()

@@ -7,7 +7,7 @@ import pytest
 # Disabilita il logging durante i test per non scrivere in uno/logs/*.log.
 logging.disable(logging.CRITICAL)
 
-from uno import config, costi, providers  # noqa: E402
+from uno import config, providers  # noqa: E402
 from uno.agent.worker import worker  # noqa: E402
 from uno.audio import tts, vad  # noqa: E402
 from uno.core import security, state  # noqa: E402
@@ -45,7 +45,6 @@ def _reset_module_states() -> None:
     live._sessione_token = 0
     live._ultimo_contesto_inviato = None
     state.pc_state = state.PCState()
-    costi.reset_for_tests()
     tts._sapi_latched = False
     tts._last_out_cb_ts = 0.0
     tts._ring_buffer.clear()
@@ -99,3 +98,67 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
         _reset_module_states()
         for attr, val in saved.items():
             setattr(state, attr, val)
+
+
+# --- Sessione Gemini Live finta, condivisa dai test di live._turno ----------
+def _live_msg(calls=None, usage_metadata=None, **sc):
+    """Messaggio del server Live: tool call (calls) oppure server_content (sc sovrascrive i default)."""
+    from types import SimpleNamespace
+
+    campi = dict(input_transcription=None, output_transcription=None, model_turn=None,
+                 turn_complete=False, interaction_status=None)
+    return SimpleNamespace(
+        tool_call=SimpleNamespace(function_calls=calls) if calls else None,
+        tool_call_cancellation=None,
+        session_resumption_update=None,
+        go_away=None,
+        usage_metadata=usage_metadata,
+        server_content=None if calls else SimpleNamespace(**{**campi, **sc}),
+    )
+
+
+class _FakeLiveSession:
+    """Registra cio' che UNO invia alla sessione; ogni test definisce il suo receive()."""
+
+    def __init__(self):
+        import asyncio
+
+        self.inviati = []          # (turns, turn_complete) di send_client_content
+        self.risposte = []         # blocchi di FunctionResponse
+        self.audio = []            # byte audio di send_realtime_input
+        self.risposto = asyncio.Event()
+        self.iniziato = False      # per copioni che non si ripetono (come un socket)
+
+    async def send_client_content(self, turns=None, turn_complete=True, **_):
+        self.inviati.append((turns, turn_complete))
+
+    async def send_tool_response(self, function_responses):
+        self.risposte.append(function_responses)
+        self.risposto.set()
+
+    async def send_realtime_input(self, audio=None, **_):
+        if audio is not None:
+            self.audio.append(audio.data)
+
+
+@pytest.fixture
+def live_msg():
+    return _live_msg
+
+
+@pytest.fixture
+def FakeLiveSession():  # noqa: N802 - e' una classe da estendere nei test
+    return _FakeLiveSession
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    """Sandbox dei tool file/python in tmp_path (cartella gia' creata)."""
+    import os
+
+    from uno.tools import file_e_python as fp
+
+    cartella = tmp_path / "sandbox"
+    cartella.mkdir()
+    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(cartella))
+    return cartella

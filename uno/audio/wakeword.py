@@ -68,15 +68,6 @@ class WakeWordDetector:
         self._emb_buf.clear()
         self._last_trigger = 0.0
 
-    def score(self, block_1280: np.ndarray) -> float:
-        """Restituisce il punteggio grezzo [0, 1] su un blocco esatto da 1280 campioni @ 16 kHz."""
-        if not self.available:
-            return 0.0
-        arr = np.asarray(block_1280, dtype=np.int16).reshape(-1)
-        if len(arr) != 1280:
-            return 0.0
-        return self._score_block_80ms(arr)
-
     def _score_block_80ms(self, block_1280: np.ndarray) -> float:
         x = block_1280.astype(np.float32).reshape(1, -1)
         mel = self._mel_sess.run(None, {self._mel_in: x})[0]

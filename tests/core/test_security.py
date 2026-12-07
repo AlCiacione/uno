@@ -76,13 +76,10 @@ def test_symlink_to_env_blacklisted(tmp_path):
     assert security.is_path_blacklisted(str(link_path))
 
 
-def test_file_tool_blocks_env_and_hides_from_listing(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
-    sandbox.mkdir()
+def test_file_tool_blocks_env_and_hides_from_listing(sandbox, tmp_path, monkeypatch):
     (sandbox / ".env").write_text("TOKEN=abc\n", encoding="utf-8")
     (sandbox / "note.txt").write_text("ciao", encoding="utf-8")
 
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
     assert fp.file("leggi", "../../.env").startswith("Errore file")
     assert fp.file("leggi", ".env").startswith("Errore file")
     elenco = fp.file("elenca")
@@ -92,15 +89,12 @@ def test_file_tool_blocks_env_and_hides_from_listing(tmp_path, monkeypatch):
 
 
 @pytest.mark.slow
-def test_python_runner_blocks_env_and_network(tmp_path, monkeypatch):
-    sandbox = tmp_path / "sandbox"
+def test_python_runner_blocks_env_and_network(sandbox, tmp_path, monkeypatch):
     fuori = tmp_path / "fuori"
-    sandbox.mkdir()
     fuori.mkdir()
     env_file = fuori / ".env"
     env_file.write_text("API_KEY=segreto\n", encoding="utf-8")
 
-    monkeypatch.setattr(fp, "SANDBOX", os.path.realpath(sandbox))
     env_norm = str(env_file).replace("\\", "/")
     assert fp.python(f"print(open('{env_norm}').read())").startswith("Vietato:")
     # Moduli fuori dal sottoinsieme libero: prima la conferma, poi la rete resta vietata dal runner.

@@ -22,6 +22,7 @@ import webbrowser
 import requests
 
 from .. import config, costi
+from ..fileutil import scrivi_json_atomico
 from ..core import security, state
 from ..logging_setup import tools_logger
 # audio.*, providers e pynput importati lazy dentro le funzioni: cosi' importare
@@ -368,18 +369,11 @@ def _prossima_occorrenza_giornaliera(
 
 def _promemoria_salva_locked() -> None:
     """Col _timer_lock preso. Scrittura atomica su config.PROMEMORIA_FILE."""
-    path = config.PROMEMORIA_FILE
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     payload = {
         "versione": 1,
         "items": [dict(_timer_attivi[k]) for k in sorted(_timer_attivi)],
     }
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    scrivi_json_atomico(config.PROMEMORIA_FILE, payload)
 
 
 def _promemoria_carica_locked() -> list[dict]:
@@ -746,35 +740,21 @@ def _e_finestra_visibile_non_cloaked(hwnd: int) -> bool:
 
 def _finestre_visibili() -> list[tuple[str, str]]:
     """Restituisce [(proc_name, title), ...] delle finestre visibili non cloaked."""
-    from ctypes import wintypes
-    import psutil
+    from .. import win32
 
-    u32 = ctypes.windll.user32
     risultati: list[tuple[str, str]] = []
-    EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _cb(hwnd, _lp):
+        hwnd = int(hwnd or 0)
         if not _e_finestra_visibile_non_cloaked(hwnd):
             return True
-        n = u32.GetWindowTextLengthW(wintypes.HWND(hwnd))
-        title = ""
-        if n > 0:
-            buf = ctypes.create_unicode_buffer(n + 1)
-            u32.GetWindowTextW(wintypes.HWND(hwnd), buf, n + 1)
-            title = buf.value
-        pid = wintypes.DWORD(0)
-        u32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
-        proc_name = ""
-        if pid.value:
-            try:
-                proc_name = psutil.Process(pid.value).name()
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                proc_name = ""
+        title = win32.titolo_finestra(hwnd)
+        proc_name = win32.nome_processo(win32.pid_finestra(hwnd))
         if proc_name or title:
             risultati.append((proc_name, title))
         return True
 
-    u32.EnumWindows(EnumWindowsProc(_cb), 0)
+    win32.user32.EnumWindows(win32.EnumWindowsProc(_cb), 0)
     return risultati
 
 
@@ -870,13 +850,8 @@ def _memoria_carica():
 
 
 def _memoria_salva(fatti):
-    """Col lock preso. Scrittura atomica: .tmp + os.replace."""
-    tmp = config.MEMORIA_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(fatti, f, ensure_ascii=False, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, config.MEMORIA_FILE)
+    """Col lock preso. Scrittura atomica."""
+    scrivi_json_atomico(config.MEMORIA_FILE, fatti)
 
 
 def memoria(azione, fatto="", esatto=False):

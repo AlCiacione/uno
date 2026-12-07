@@ -1,6 +1,5 @@
 """Test offline per uno.tools.tools."""
 import asyncio
-import types
 from unittest import mock
 
 import pytest

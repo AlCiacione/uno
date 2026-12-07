@@ -36,7 +36,6 @@ module-root = "."
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
-    "pytest-cov>=6.0.0",
 ]
 
 [tool.pytest.ini_options]

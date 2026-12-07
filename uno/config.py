@@ -21,7 +21,6 @@ LOG_MAX_BYTES = 5 * 1024 * 1024       # dimensione massima di un file di log pri
 LOG_BACKUP_COUNT = 3                  # quanti file ruotati tenere in archivio
 
 # --- LLM: Gemini 4 Live (voce + tool calling) + DeepSeek V4.1 Flash (ragionamento/testo) ---
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")  # opzionale, tenuto solo per redactor log
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -40,8 +39,6 @@ LIVE_STORIA_MESSAGGI = 12             # turni di history passati a una sessione 
 # Tool 'pensaci_bene': delegazione automatica a DeepSeek 4.1 Flash (thinking) con fallback Hydrogen.
 PENSA_MODEL = "gemini-4-hydrogen"
 PENSA_LIVELLO = "medium"              # low, medium, high, xhigh
-PENSA_MAX_GIORNO = 20                 # chiamate a Hydrogen al giorno (fallback gratuito)
-PENSA_DEEPSEEK_MAX_GIORNO = 40        # chiamate giornaliere a DeepSeek col ragionamento
 
 # Tetto d'attesa per chiamata: un assistente vocale non puo' stare zitto 30s.
 REQUEST_TIMEOUT = 20
@@ -91,7 +88,7 @@ SLOW_TOOLS = {"search_web", "leggi_pagina", "wolfram_alpha", "python", "pc"}  # 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 # Valori da oscurare nei log e da non lasciar uscire in contesto tainted.
-SECRETS = tuple(v for v in (GROQ_API_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY, TAVILY_API_KEY, WOLFRAM_APP_ID) if v)
+SECRETS = tuple(v for v in (DEEPSEEK_API_KEY, GEMINI_API_KEY, TAVILY_API_KEY, WOLFRAM_APP_ID) if v)
 
 # Memoria a lungo termine: fatti su Giacomo, iniettati nel system prompt.
 # Ogni fatto costa token a ogni richiesta (~15): 80 fatti ~ 1.200 token.
@@ -107,7 +104,9 @@ APPRENDI_MODEL = DEEPSEEK_MODEL
 PROMEMORIA_FILE = os.path.join(DATA_DIR, "promemoria.json")
 PROMEMORIA_POLL_SECONDS = 10          # ogni quanto controllare se un processo e' terminato
 CONSUMI_FILE = os.path.join(DATA_DIR, "consumi.json")
-TETTI_GIORNO = {"live_tokens": 500_000, "tavily": 60, "deepseek": 200, "task": 50}
+# Tetti giornalieri (uno/costi.py). pensa_*: chiamate di pensaci_bene a DeepSeek col ragionamento e a Hydrogen.
+TETTI_GIORNO = {"live_tokens": 500_000, "tavily": 60, "deepseek": 200, "task": 50,
+                "pensa_deepseek": 40, "pensa_hydrogen": 20}
 PREZZI_UNITARI = {"live_tokens": 0.0, "tavily": 0.0, "deepseek": 0.0}  # stima spesa da uno/metriche.py
 PC_VOLUME_STEP = 5                    # pressioni del tasto volume per comando (~2% l'una)
 
@@ -229,7 +228,6 @@ SHELL_BASE_ALLOW = {"git": {"add", "commit", "pull"}}
 READER_MODEL = DEEPSEEK_MODEL
 READER_MIN_CHARS = 800
 WORKER_MAX_CONCURRENT = 2
-WORKER_MAX_PER_DAY = 50
 WORKER_FAST_WAIT_SECONDS = 2.0
 LIVE_CUSTOM_VOCABULARY: list[str] = []
 

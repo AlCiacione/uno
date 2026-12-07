@@ -1,7 +1,6 @@
 """Regressioni dei difetti trovati nelle prove del 4-5/12/2026 (docs/rapporto_test.md)."""
 import base64
 import os
-import time
 
 import pytest
 
@@ -132,8 +131,11 @@ def test_d16_avvisi_oltre_il_quarto_restano_in_coda():
     for i in range(6):
         p.defer(Event(priority=Priority.PROACTIVE_URGENT, kind="proactive_notice",
                       payload={"text": f"avviso {i}", "key": f"k{i}"}), now=0.0)
-    p.check_deferred_ready(now=1.0, pc_state=idle, phase=state.AgentPhase.IDLE, muted=False)
-    primo = p.check_deferred_ready(now=2.0, pc_state=idle, phase=state.AgentPhase.IDLE, muted=False)
-    assert primo and primo.count("avviso") == 4 and p.deferred_count() == 2
-    secondo = p.check_deferred_ready(now=3.0, pc_state=idle, phase=state.AgentPhase.IDLE, muted=False)
-    assert "avviso 4" in secondo and "avviso 5" in secondo and p.deferred_count() == 0
+    kw = dict(pc_state=idle, phase=state.AgentPhase.IDLE, muted=False)
+    assert p.peek_deferred_ready(now=1.0, **kw) is None   # avvia la finestra di stabilita'
+    items, primo, _ = p.peek_deferred_ready(now=2.0, **kw)
+    p.commit_deferred(items, record=True, now=2.0)
+    assert primo.count("avviso") == 4 and len(p._deferred) == 2
+    items, secondo, _ = p.peek_deferred_ready(now=3.0, **kw)
+    p.commit_deferred(items, record=True, now=3.0)
+    assert "avviso 4" in secondo and "avviso 5" in secondo and len(p._deferred) == 0

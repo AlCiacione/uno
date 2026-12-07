@@ -2,12 +2,11 @@
 import os
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from uno import config
-from uno.core import security, state
+from uno.core import security
 from uno.tools import ui_control as uic
 
 

@@ -106,22 +106,6 @@ class PolicyEngine:
             return Consegna.CODA
         return Consegna.VOCE if self._cooldown_ok(priority, now) else Consegna.CODA
 
-    def can_speak_now(
-        self,
-        priority: int,
-        now: float | None = None,
-        pc_state: state.PCState | None = None,
-        phase: state.AgentPhase | None = None,
-        muted: bool | None = None,
-    ) -> tuple[bool, str]:
-        now = time.monotonic() if now is None else now
-        if self.is_dnd_active(pc_state=pc_state, phase=phase, muted=muted):
-            self._dnd_free_since = None
-            return False, "dnd"
-        if not self._cooldown_ok(priority, now):
-            return False, "cooldown"
-        return True, "ok"
-
     def defer(self, event: Event, now: float | None = None, *, suonato: bool = False) -> None:
         now = time.monotonic() if now is None else now
         text = str((event.payload or {}).get("text") or "").strip()
@@ -144,9 +128,6 @@ class PolicyEngine:
         now = time.monotonic() if now is None else now
         if priority > Priority.PROACTIVE_URGENT:
             self._last_info_spoken_at = now
-
-    def deferred_count(self) -> int:
-        return len(self._deferred)
 
     def peek_deferred_ready(
         self,
@@ -210,22 +191,3 @@ class PolicyEngine:
             self._deferred.pop(item.key, None)
         if record and items:
             self.record_spoken(max(item.priority for item in items), now=now)
-
-    def check_deferred_ready(
-        self,
-        now: float | None = None,
-        pc_state: state.PCState | None = None,
-        phase: state.AgentPhase | None = None,
-        muted: bool | None = None,
-        *,
-        forza: bool = False,
-    ) -> str | None:
-        now = time.monotonic() if now is None else now
-        res = self.peek_deferred_ready(
-            now=now, pc_state=pc_state, phase=phase, muted=muted, forza=forza
-        )
-        if res is None:
-            return None
-        items, summary, _ = res
-        self.commit_deferred(items, record=True, now=now)
-        return summary

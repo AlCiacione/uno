@@ -86,7 +86,6 @@ class ChiaveErrata(Exception):
     """Google ha rifiutato la chiave Gemini: ritentare non serve."""
 
 
-_chiave_errata = False
 _quota_fino_a = 0.0
 _sessione_aperta_a = 0.0
 _sessione_token = 0

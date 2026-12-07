@@ -10,9 +10,7 @@ import queue
 import threading
 import time
 
-import psutil
-
-from .. import config
+from .. import config, win32
 from ..core import security, state
 from ..logging_setup import tools_logger
 from .file_e_python import _chiedi
@@ -45,23 +43,12 @@ _INTERACTIVE_ROLES = frozenset({
     "RadioButton", "ComboBox", "ListItem", "Hyperlink",
 })
 
-_user32 = ctypes.windll.user32
-_user32.GetForegroundWindow.argtypes = []
-_user32.GetForegroundWindow.restype = wintypes.HWND
-_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-_user32.GetWindowTextW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
-_user32.GetWindowTextW.restype = ctypes.c_int
-_user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-_user32.GetWindowTextLengthW.restype = ctypes.c_int
-_user32.GetClassNameW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
-_user32.GetClassNameW.restype = ctypes.c_int
-_user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-_user32.SetForegroundWindow.restype = wintypes.BOOL
-_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-_user32.ShowWindow.restype = wintypes.BOOL
-_user32.IsIconic.argtypes = [wintypes.HWND]
-_user32.IsIconic.restype = wintypes.BOOL
+_user32 = win32.user32
+_get_foreground_hwnd = win32.finestra_in_primo_piano
+_pid_finestra = win32.pid_finestra
+_get_window_title = win32.titolo_finestra
+_get_window_class = win32.classe_finestra
+_get_process_name = win32.nome_processo
 
 
 def _norm_proc(name: str) -> str:
@@ -70,17 +57,6 @@ def _norm_proc(name: str) -> str:
 
 def _clean_text(text: str, max_len: int = 60) -> str:
     return " ".join(str(text or "").split())[:max_len]
-
-
-def _get_foreground_hwnd() -> int:
-    return int(_user32.GetForegroundWindow() or 0)
-
-
-def _pid_finestra(hwnd: int) -> int:
-    pid = wintypes.DWORD(0)
-    if hwnd:
-        _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
-    return int(pid.value)
 
 
 def _finestra_ospitata(hwnd: int) -> int:
@@ -125,34 +101,6 @@ def _get_window_pid(hwnd: int) -> int:
     """PID della finestra; per le app moderne quello dell'app ospitata, cosi' blacklist e
     allowlist vedono la Calcolatrice e non il contenitore (che resta in blacklist)."""
     return _pid_finestra(_finestra_ospitata(hwnd) or hwnd)
-
-
-def _get_window_title(hwnd: int) -> str:
-    if not hwnd:
-        return ""
-    length = _user32.GetWindowTextLengthW(wintypes.HWND(hwnd))
-    if length <= 0:
-        return ""
-    buf = ctypes.create_unicode_buffer(length + 1)
-    _user32.GetWindowTextW(wintypes.HWND(hwnd), buf, length + 1)
-    return buf.value
-
-
-def _get_window_class(hwnd: int) -> str:
-    if not hwnd:
-        return ""
-    buf = ctypes.create_unicode_buffer(128)
-    _user32.GetClassNameW(wintypes.HWND(hwnd), buf, 128)
-    return buf.value
-
-
-def _get_process_name(pid: int) -> str:
-    if not pid:
-        return ""
-    try:
-        return psutil.Process(pid).name()
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return ""
 
 
 def _focus_hwnd(hwnd: int) -> bool:
@@ -478,8 +426,6 @@ def _find_matching_control_com(win, snap: UIElementSnapshot):
 
 
 def _reverify_window_and_find_com(snap: UIElementSnapshot):
-    import uiautomation as auto
-
     if not _focus_hwnd(snap.hwnd):
         raise RuntimeError("impossibile riportare il focus sulla finestra bersaglio")
     time.sleep(0.05)

@@ -31,7 +31,7 @@ def test_check_anomalies_ram_and_disk_require_sustained_60s(monkeypatch):
 
 
 def test_snapshot_pc_state_assembles_fields(monkeypatch):
-    monkeypatch.setattr(cw, "_is_foreground_fullscreen", lambda: False)
+    monkeypatch.setattr(cw, "_finestra_attiva", lambda: (0, "", "", False))
     monkeypatch.setattr(cw.psutil, "virtual_memory", lambda: types.SimpleNamespace(percent=48.5))
     monkeypatch.setattr(cw, "_is_mic_in_use_by_others", lambda: True)
 

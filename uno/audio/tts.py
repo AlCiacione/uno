@@ -55,8 +55,7 @@ threading.Thread(target=_run_loop, daemon=True).start()
 # --- Sintesi Edge (online) -----------------------------------------------
 async def _synth_coro(text, sink=None):
     """Chiama Edge TTS: ogni pezzo di mp3 va subito in `sink` (queue.Queue, None
-    = fine, sempre inviato) e a fine sintesi ritorna l'mp3 completo."""
-    buf = bytearray()
+    = fine, sempre inviato)."""
     try:
         # Dentro il try: con una voce scritta male Communicate solleva subito, e senza
         # il None finale chi aspetta su sink restava bloccato per sempre.
@@ -66,13 +65,11 @@ async def _synth_coro(text, sink=None):
                                     receive_timeout=config.EDGE_RECEIVE_TIMEOUT)
         async for chunk in comm.stream():
             if chunk["type"] == "audio":
-                buf += chunk["data"]
                 if sink is not None:
                     sink.put(chunk["data"])
     finally:
         if sink is not None:
             sink.put(None)
-    return bytes(buf)
 
 
 # --- Fallback SAPI (offline) ----------------------------------------------

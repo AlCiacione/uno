@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 import itertools
 import threading
-import time
 
 
 class Priority(IntEnum):
@@ -31,7 +30,6 @@ class Event:
     seq: int = field(init=False, default_factory=_next_seq)
     kind: str = field(compare=False)
     payload: dict = field(default_factory=dict, compare=False)
-    ts: float = field(default_factory=time.monotonic, compare=False)
     source: str = field(default="", compare=False)
 
 
@@ -49,11 +47,6 @@ class EventBus:
         if self._queue is None:
             self._queue = asyncio.PriorityQueue()
 
-    async def publish(self, event: Event) -> None:
-        if self._queue is None:
-            self._queue = asyncio.PriorityQueue()
-        await self._queue.put(event)
-
     async def emit(
         self,
         priority: int,
@@ -62,7 +55,9 @@ class EventBus:
         source: str = "",
     ) -> Event:
         ev = Event(priority=priority, kind=kind, payload=payload or {}, source=source)
-        await self.publish(ev)
+        if self._queue is None:
+            self._queue = asyncio.PriorityQueue()
+        await self._queue.put(ev)
         return ev
 
     def publish_threadsafe(self, event: Event) -> bool:

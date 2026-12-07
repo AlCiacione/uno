@@ -1,7 +1,6 @@
 """Test di regressione per la Fase A1 (sicurezza, log, framing nonce e F6-security)."""
 import asyncio
 import logging
-import os
 import queue
 import re
 import threading
@@ -14,7 +13,7 @@ import pytest
 from uno import config
 from uno.agent.worker import worker
 from uno.audio import earcon, tts, vad
-from uno.core import events, orchestrator, security, state
+from uno.core import orchestrator, security, state
 from uno.core.events import Event, EventBus, Priority
 from uno.core.policy import Consegna, PolicyEngine
 from uno.llm import live
@@ -281,7 +280,7 @@ def test_f64_remove_shell_allow(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # F6-security: batch parallelo esegue read-only prima dei tool mutanti
 # ---------------------------------------------------------------------------
-def test_f6_parallel_batch_runs_untrusted_read_before_mutating(monkeypatch):
+def test_f6_parallel_batch_runs_untrusted_read_before_mutating(monkeypatch, live_msg, FakeLiveSession):
     state.reset_taint()
     ordine = []
     saw_tainted_in_write = []
@@ -300,28 +299,9 @@ def test_f6_parallel_batch_runs_untrusted_read_before_mutating(monkeypatch):
     monkeypatch.setattr(live, "_battuta", lambda _n: None)
     monkeypatch.setattr(live, "_turno_lock", None)
 
-    def msg(calls=None, **sc):
-        campi = dict(input_transcription=None, output_transcription=None, model_turn=None,
-                     turn_complete=False, interaction_status=None)
-        return SimpleNamespace(
-            tool_call=SimpleNamespace(function_calls=calls) if calls else None,
-            tool_call_cancellation=None,
-            session_resumption_update=None,
-            go_away=None,
-            server_content=None if calls else SimpleNamespace(**{**campi, **sc}),
-        )
+    msg = live_msg
 
-    class FakeSession:
-        def __init__(self):
-            self.sent = asyncio.Event()
-            self.iniziato = False
-
-        async def send_client_content(self, **_):
-            pass
-
-        async def send_tool_response(self, function_responses):
-            self.sent.set()
-
+    class FakeSession(FakeLiveSession):
         async def receive(self):
             if not self.iniziato:
                 self.iniziato = True
@@ -329,7 +309,7 @@ def test_f6_parallel_batch_runs_untrusted_read_before_mutating(monkeypatch):
                     SimpleNamespace(id="c1", name="search_web", args={"query": "x"}),
                     SimpleNamespace(id="c2", name="file", args={"azione": "scrivi", "percorso": "a.txt", "contenuto": "hi"}),
                 ])
-            await self.sent.wait()
+            await self.risposto.wait()
             yield msg(turn_complete=True)
 
     sess = FakeSession()
@@ -518,9 +498,9 @@ def test_d16_urgent_never_expires_not_lost_on_lock_and_no_info_cooldown():
     res = pol.peek_deferred_ready(now=14400.2, pc_state=fs_pc, phase=state.AgentPhase.IDLE, muted=False)
     assert res is not None and res[1] == "Chiama Marco" and res[2] == Priority.PROACTIVE_URGENT
     # Se _try_speak_proactive fallisse (lock occupato), non viene rimosso finche' non si chiama commit_deferred
-    assert pol.deferred_count() == 1
+    assert len(pol._deferred) == 1
     pol.commit_deferred(res[0], record=True, now=14400.2)
-    assert pol.deferred_count() == 0
+    assert len(pol._deferred) == 0
     # L'urgente non deve attivare il cooldown degli informativi
     assert pol.come_consegnare(Priority.PROACTIVE_INFO, pc_state=state.PCState(), phase=state.AgentPhase.IDLE, muted=False, now=14401.0) == Consegna.VOCE
 
@@ -534,7 +514,7 @@ def test_d16_suono_e_coda_plays_earcon_once(monkeypatch):
     orch = orchestrator.Orchestrator(watchers=[])
     asyncio.run(orch._handle_proactive(Event(Priority.PROACTIVE_URGENT, "proactive_notice", {"text": "Timer", "key": "t1"})))
     assert played == ["promemoria"]
-    assert orch.policy.deferred_count() == 1
+    assert len(orch.policy._deferred) == 1
     assert orch.policy._deferred["t1"].suonato is True
     # Il tick di maintenance in chiamata non ripete l'earcon ne' rilascia
     assert orch.policy.peek_deferred_ready() is None
@@ -562,16 +542,7 @@ def test_a2bis_interrompi_silenzio_e_redefer_su_f8(monkeypatch):
     # Se F8 chiude la conversazione mentre un urgente e' in _letture, torna in policy.defer
     orch = orchestrator.Orchestrator(watchers=[])
     orch._conversazione.set()
-    orch._accoda_lettura("urgente", None, "Timer scaduto")
-
-    def fake_cycle(*_a, **_kw):
-        orch._conversazione.clear()  # simula F8 durante il ciclo
-        return False
-
-    monkeypatch.setattr("uno.core.orchestrator.run_interaction_cycle", fake_cycle)
     monkeypatch.setattr(live, "disponibile", lambda: True)
-    # Rimuoviamo la lettura prima del ciclo iniziale simulando arrivo durante il ciclo:
-    orch._letture.get_nowait()
 
     def fake_cycle_with_late_urgent(*_a, **_kw):
         orch._accoda_lettura("urgente", None, "Timer urgente durante ciclo")
@@ -580,7 +551,7 @@ def test_a2bis_interrompi_silenzio_e_redefer_su_f8(monkeypatch):
 
     monkeypatch.setattr("uno.core.orchestrator.run_interaction_cycle", fake_cycle_with_late_urgent)
     orch._conversa_loop(gen=orch._generazione)
-    assert orch.policy.deferred_count() == 1
+    assert len(orch.policy._deferred) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -694,7 +665,6 @@ def test_d15_is_self_mic_entry_matches_venv_and_base_exe(monkeypatch):
 # A3 (F41, F43, F44): promemoria persistenti, alle, ogni_giorno, rimanda
 # ---------------------------------------------------------------------------
 def test_a3_promemoria_save_reload_offline_summary_and_corrupted(tmp_path, monkeypatch):
-    import json
     from pathlib import Path
 
     pfile = tmp_path / "promemoria.json"
@@ -727,7 +697,6 @@ def test_a3_promemoria_save_reload_offline_summary_and_corrupted(tmp_path, monke
     assert tools.carica_promemoria(now=t_now) is None
     corrotti = list(Path(tmp_path).glob("promemoria.json.*.corrotto"))
     assert len(corrotti) == 1
-    assert json.loads(json.dumps({"ok": True}))["ok"] is True
 
 
 def test_a3_promemoria_alle_rimanda_and_same_second_combine(monkeypatch):

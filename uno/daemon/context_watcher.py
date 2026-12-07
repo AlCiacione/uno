@@ -13,7 +13,7 @@ import winreg
 
 import psutil
 
-from .. import config
+from .. import config, win32
 from ..core import state
 from ..core.events import Priority
 from ..logging_setup import logger
@@ -21,56 +21,8 @@ from ..logging_setup import logger
 _SHELL_PROCESSES = {"explorer.exe", "progman", "workerw", "shellexperiencehost.exe"}
 
 
-class _RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", ctypes.c_long),
-        ("top", ctypes.c_long),
-        ("right", ctypes.c_long),
-        ("bottom", ctypes.c_long),
-    ]
-
-
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", _RECT),
-        ("rcWork", _RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
-
-
-class _LASTINPUTINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.UINT),
-        ("dwTime", wintypes.DWORD),
-    ]
-
-
-_user32 = ctypes.windll.user32
-_kernel32 = ctypes.windll.kernel32
-
-_user32.GetForegroundWindow.argtypes = []
-_user32.GetForegroundWindow.restype = wintypes.HWND
-_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
-_user32.GetWindowRect.restype = wintypes.BOOL
-_user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-_user32.MonitorFromWindow.restype = ctypes.c_void_p
-_user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
-_user32.GetMonitorInfoW.restype = wintypes.BOOL
-_user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-_user32.GetWindowTextLengthW.restype = ctypes.c_int
-_user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-_user32.GetWindowTextW.restype = ctypes.c_int
-_user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
-_user32.GetLastInputInfo.restype = wintypes.BOOL
-_user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-_user32.OpenInputDesktop.restype = ctypes.c_void_p
-_user32.CloseDesktop.argtypes = [ctypes.c_void_p]
-_user32.CloseDesktop.restype = wintypes.BOOL
-_kernel32.GetTickCount.argtypes = []
-_kernel32.GetTickCount.restype = wintypes.DWORD
+_RECT, _MONITORINFO, _LASTINPUTINFO = win32.RECT, win32.MONITORINFO, win32.LASTINPUTINFO
+_user32, _kernel32 = win32.user32, win32.kernel32
 
 _CONSENT_RE = re.compile(r"\bconsent\b")
 
@@ -81,21 +33,8 @@ def _finestra_attiva() -> tuple[int, str, str, bool]:
     if not hwnd:
         return 0, "", "", False
 
-    pid = wintypes.DWORD(0)
-    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    proc_name = ""
-    if pid.value:
-        try:
-            proc_name = psutil.Process(pid.value).name()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            proc_name = ""
-
-    raw_title = ""
-    length = _user32.GetWindowTextLengthW(hwnd)
-    if length > 0:
-        buf = ctypes.create_unicode_buffer(length + 1)
-        _user32.GetWindowTextW(hwnd, buf, length + 1)
-        raw_title = buf.value
+    proc_name = win32.nome_processo(win32.pid_finestra(hwnd))
+    raw_title = win32.titolo_finestra(hwnd)
 
     is_fs = False
     if proc_name.lower() not in _SHELL_PROCESSES:
@@ -116,14 +55,6 @@ def _finestra_attiva() -> tuple[int, str, str, bool]:
                         is_fs = True
 
     return int(hwnd), proc_name, raw_title, is_fs
-
-
-def _is_foreground_fullscreen() -> bool:
-    """True se la finestra in primo piano (shell esclusa) copre tutto il monitor."""
-    return _finestra_attiva()[3]
-
-
-_default_is_foreground_fullscreen = _is_foreground_fullscreen
 
 
 def _inattivo_secondi() -> float:
@@ -360,12 +291,7 @@ def _is_mic_in_use_by_others() -> bool:
 
 def snapshot_pc_state() -> state.PCState:
     """Raccoglie uno snapshot locale sincrono dello stato del PC (0 token)."""
-    _hwnd, proc_name, raw_title, fs_win = _finestra_attiva()
-    is_fs = (
-        _is_foreground_fullscreen()
-        if _is_foreground_fullscreen is not _default_is_foreground_fullscreen
-        else fs_win
-    )
+    _hwnd, proc_name, raw_title, is_fs = _finestra_attiva()
     mic_others = _is_mic_in_use_by_others()
     inattivo = _inattivo_secondi()
     bloccato = _schermo_bloccato(proc_name)

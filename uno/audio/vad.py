@@ -11,6 +11,7 @@ import onnxruntime as ort
 import sounddevice as sd
 
 from .. import config
+from ..fileutil import scrivi_json_atomico
 from ..core import state
 from ..core.events import Priority
 from ..logging_setup import logger, metrica
@@ -85,15 +86,7 @@ def carica_preferenze() -> dict:
 def salva_preferenze(prefs: dict) -> None:
     """Salva preferenze.json in modo atomico."""
     with _PREF_LOCK:
-        parent = os.path.dirname(config.PREFERENZE_FILE)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        tmp = config.PREFERENZE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(prefs, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, config.PREFERENZE_FILE)
+        scrivi_json_atomico(config.PREFERENZE_FILE, prefs, indent=2)
 
 
 def elenca_microfoni() -> list[tuple[int, str]]:

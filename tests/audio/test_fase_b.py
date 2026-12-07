@@ -214,7 +214,7 @@ def test_wakeword_score_reset_e_threshold_override():
     ]
 
     blk = np.zeros(1280, dtype=np.int16)
-    assert det.score(blk) == pytest.approx(0.65)
+    assert det._score_block_80ms(blk) == pytest.approx(0.65)
     assert det.detect(blk, threshold_override=0.60) is True
     assert det._last_trigger > 0.0
     det.reset()

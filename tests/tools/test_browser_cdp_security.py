@@ -1,10 +1,8 @@
 """Test offline di sicurezza per uno.tools.browser_cdp (profilo isolato, SSRF pre-invio, DNS, TOCTOU, ID monotoni)."""
 import os
-from unittest import mock
 
 import pytest
 
-from uno import config
 from uno.core import security, state
 from uno.llm import reader
 from uno.tools import browser_cdp as bcdp

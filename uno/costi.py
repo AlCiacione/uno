@@ -5,6 +5,7 @@ import os
 import threading
 
 from . import config
+from .fileutil import scrivi_json_atomico
 from .logging_setup import logger
 
 _lock = threading.Lock()
@@ -34,16 +35,10 @@ def _carica_locked(path: str) -> dict:
 
 
 def _salva_locked(path: str, dati: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     cutoff = (date.today() - timedelta(days=_MAX_GIORNI_STORICO)).isoformat()
     dati["giorni"] = {k: v for k, v in dati["giorni"].items() if k >= cutoff}
     dati["avvisati"] = {k: v for k, v in dati["avvisati"].items() if k >= cutoff}
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(dati, f, ensure_ascii=False, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    scrivi_json_atomico(path, dati)
 
 
 def sotto_tetto(voce: str, *, giorno: str | None = None) -> bool:
@@ -109,8 +104,3 @@ def leggi_consumi(giorni: int = 30) -> dict[str, dict[str, float]]:
         for k, v in sorted(dati["giorni"].items())
         if k >= cutoff and isinstance(v, dict)
     }
-
-
-def reset_for_tests() -> None:
-    """No-op hook di reset tra i test (lo stato e' su file isolato in tmp_path)."""
-    return None

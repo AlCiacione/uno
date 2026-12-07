@@ -130,6 +130,8 @@ def motivo_non_disponibile():
         return "Chiave Gemini mancante: impossibile avviare Live."
     if _chiave_errata:
         return "La chiave Gemini non è valida: controlla GEMINI_API_KEY nel file .env e riavviami."
+    if not state.rete_ok:
+        return "Sono senza rete."
     if time.monotonic() < _quota_fino_a:
         return "Ho finito la quota di Gemini per ora."
     if not costi.sotto_tetto("live_tokens"):

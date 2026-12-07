@@ -1,5 +1,6 @@
-"""Policy Engine per UNO 3.0: DND, cooldown globale, regole consegna e coda differita."""
+"""Policy Engine per UNO 3.0: DND, cooldown per fonte, fasce orarie, coda e riepiloghi."""
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 import math
 import time
@@ -8,6 +9,8 @@ from .. import config
 from ..logging_setup import logger
 from . import state
 from .events import Event, Priority
+
+_FONTE_ORDER = {"chat": 0, "download": 1}
 
 
 class Consegna(str, Enum):
@@ -25,6 +28,42 @@ class DeferredNotice:
     created_at: float
     expires_at: float
     suonato: bool = False
+    fonte: str = "generale"
+
+
+def _parse_hhmm(s: str) -> int:
+    hh, mm = str(s).strip().split(":")
+    return int(hh) * 60 + int(mm)
+
+
+def _in_fascia_dnd(now_dt: datetime, fasce) -> bool:
+    """True se l'ora di `now_dt` ricade in almeno una fascia (gestisce il passaggio di mezzanotte)."""
+    if not fasce:
+        return False
+    cur = now_dt.hour * 60 + now_dt.minute
+    for start_s, end_s in fasce:
+        try:
+            start_m, end_m = _parse_hhmm(start_s), _parse_hhmm(end_s)
+        except (ValueError, AttributeError):
+            continue
+        if start_m <= end_m:
+            if start_m <= cur < end_m:
+                return True
+        else:
+            if cur >= start_m or cur < end_m:
+                return True
+    return False
+
+
+def _dnd_manuale_attivo(now_wall: float | None = None) -> bool:
+    until = state.dnd_fino_a
+    if until is None:
+        return False
+    t = time.time() if now_wall is None else now_wall
+    if t >= until:
+        state.dnd_fino_a = None
+        return False
+    return True
 
 
 class PolicyEngine:
@@ -49,7 +88,7 @@ class PolicyEngine:
         )
 
         self._deferred: dict[str, DeferredNotice] = {}
-        self._last_info_spoken_at: float | None = None
+        self._last_info_spoken_at: dict[str, float] = {}
         self._dnd_free_since: float | None = None
 
     def is_dnd_active(
@@ -57,6 +96,9 @@ class PolicyEngine:
         pc_state: state.PCState | None = None,
         phase: state.AgentPhase | None = None,
         muted: bool | None = None,
+        *,
+        now_dt: datetime | None = None,
+        now_wall: float | None = None,
     ) -> bool:
         pc = state.pc_state if pc_state is None else pc_state
         ph = state.phase if phase is None else phase
@@ -67,14 +109,17 @@ class PolicyEngine:
             or pc.attivita == "bloccato"
             or mu
             or ph != state.AgentPhase.IDLE
+            or _dnd_manuale_attivo(now_wall)
+            or _in_fascia_dnd(now_dt or datetime.now(), config.DND_ORARI)
         )
 
-    def _cooldown_ok(self, priority: int, now: float) -> bool:
+    def _cooldown_ok(self, priority: int, now: float, *, fonte: str = "generale") -> bool:
         if priority <= Priority.PROACTIVE_URGENT:
             return True
-        if self._last_info_spoken_at is None:
+        last = self._last_info_spoken_at.get(fonte or "generale")
+        if last is None:
             return True
-        return (now - self._last_info_spoken_at) >= self.cooldown_seconds
+        return (now - last) >= self.cooldown_seconds
 
     def come_consegnare(
         self,
@@ -85,34 +130,49 @@ class PolicyEngine:
         muted: bool | None = None,
         conversazione: bool = False,
         now: float | None = None,
+        fonte: str = "generale",
+        now_dt: datetime | None = None,
+        now_wall: float | None = None,
     ) -> Consegna:
         now = time.monotonic() if now is None else now
         pc = state.pc_state if pc_state is None else pc_state
         ph = state.phase if phase is None else phase
         mu = state.muted if muted is None else muted
         urgente = int(priority) == Priority.PROACTIVE_URGENT
+        quiet_dnd = _dnd_manuale_attivo(now_wall) or _in_fascia_dnd(now_dt or datetime.now(), config.DND_ORARI)
 
         if mu or pc.attivita == "bloccato":
             return Consegna.CODA
         if urgente:
-            if pc.mic_in_use_by_others:
+            if pc.mic_in_use_by_others or quiet_dnd:
                 return Consegna.SUONO_E_CODA
             if conversazione:
                 return Consegna.IN_CONVERSAZIONE
             if ph != state.AgentPhase.IDLE:
                 return Consegna.CODA
             return Consegna.VOCE
-        if self.is_dnd_active(pc_state=pc, phase=ph, muted=mu) or conversazione:
+        if (
+            self.is_dnd_active(pc_state=pc, phase=ph, muted=mu, now_dt=now_dt, now_wall=now_wall)
+            or conversazione
+        ):
             return Consegna.CODA
-        return Consegna.VOCE if self._cooldown_ok(priority, now) else Consegna.CODA
+        return Consegna.VOCE if self._cooldown_ok(priority, now, fonte=fonte) else Consegna.CODA
 
-    def defer(self, event: Event, now: float | None = None, *, suonato: bool = False) -> None:
+    def defer(
+        self,
+        event: Event,
+        now: float | None = None,
+        *,
+        suonato: bool = False,
+        fonte: str = "generale",
+    ) -> None:
         now = time.monotonic() if now is None else now
         text = str((event.payload or {}).get("text") or "").strip()
         if not text:
             return
         prio = int(event.priority)
         key = str((event.payload or {}).get("key") or f"{event.kind}:{text[:40]}")
+        src_fonte = str((event.payload or {}).get("fonte") or fonte or "generale")
         prev = self._deferred.get(key)
         expires_at = math.inf if prio == Priority.PROACTIVE_URGENT else (now + self.defer_ttl_seconds)
         self._deferred[key] = DeferredNotice(
@@ -122,12 +182,25 @@ class PolicyEngine:
             created_at=now,
             expires_at=expires_at,
             suonato=bool(suonato or (prev is not None and prev.suonato)),
+            fonte=src_fonte,
         )
 
-    def record_spoken(self, priority: int, now: float | None = None) -> None:
+    def record_spoken(self, priority: int, now: float | None = None, *, fonte: str = "generale") -> None:
         now = time.monotonic() if now is None else now
         if priority > Priority.PROACTIVE_URGENT:
-            self._last_info_spoken_at = now
+            self._last_info_spoken_at[fonte or "generale"] = now
+
+    def perse_recenti(self) -> list[str]:
+        items = sorted(
+            self._deferred.values(),
+            key=lambda x: (
+                0 if x.priority == Priority.PROACTIVE_URGENT else 1,
+                x.priority,
+                _FONTE_ORDER.get(x.fonte, 2),
+                x.created_at,
+            ),
+        )
+        return [it.text for it in items]
 
     def peek_deferred_ready(
         self,
@@ -137,18 +210,21 @@ class PolicyEngine:
         muted: bool | None = None,
         *,
         forza: bool = False,
+        now_dt: datetime | None = None,
+        now_wall: float | None = None,
     ) -> tuple[list[DeferredNotice], str, int] | None:
         now = time.monotonic() if now is None else now
         pc = state.pc_state if pc_state is None else pc_state
         ph = state.phase if phase is None else phase
         mu = state.muted if muted is None else muted
+        quiet_dnd = _dnd_manuale_attivo(now_wall) or _in_fascia_dnd(now_dt or datetime.now(), config.DND_ORARI)
 
         expired = [k for k, v in self._deferred.items() if now > v.expires_at]
         for k in expired:
             v = self._deferred.pop(k)
             logger.info(f"[POLICY] avviso scaduto ({v.key}): {v.text[:80]}")
 
-        if mu or pc.attivita == "bloccato" or ph != state.AgentPhase.IDLE or pc.mic_in_use_by_others:
+        if mu or pc.attivita == "bloccato" or quiet_dnd or ph != state.AgentPhase.IDLE or pc.mic_in_use_by_others:
             self._dnd_free_since = None
             return None
 
@@ -158,7 +234,11 @@ class PolicyEngine:
                 self._dnd_free_since = None
                 return None
         else:
-            eligible = [item for item in self._deferred.values() if self._cooldown_ok(item.priority, now)]
+            eligible = [
+                item
+                for item in self._deferred.values()
+                if self._cooldown_ok(item.priority, now, fonte=item.fonte)
+            ]
 
         if not forza:
             if self._dnd_free_since is None:
@@ -170,14 +250,27 @@ class PolicyEngine:
         if not eligible:
             return None
 
-        eligible.sort(key=lambda x: (0 if x.priority == Priority.PROACTIVE_URGENT else 1, x.priority, x.created_at))
+        eligible.sort(
+            key=lambda x: (
+                0 if x.priority == Priority.PROACTIVE_URGENT else 1,
+                x.priority,
+                _FONTE_ORDER.get(x.fonte, 2),
+                x.created_at,
+            )
+        )
         ready = eligible[:4]
+        overflow = eligible[4:]
         max_prio = max(item.priority for item in ready)
         if len(ready) == 1:
             summary = ready[0].text
         else:
             joined = "; ".join(item.text.rstrip(".") for item in ready)
-            summary = f"Mentre eri occupato: {joined}."
+            if overflow:
+                summary = (
+                    f"Mentre eri occupato: {joined}; e altre {len(overflow)} cose: chiedimi 'cosa mi sono perso'."
+                )
+            else:
+                summary = f"Mentre eri occupato: {joined}."
         return ready, summary, max_prio
 
     def commit_deferred(
@@ -190,4 +283,5 @@ class PolicyEngine:
         for item in items:
             self._deferred.pop(item.key, None)
         if record and items:
-            self.record_spoken(max(item.priority for item in items), now=now)
+            for item in items:
+                self.record_spoken(item.priority, now=now, fonte=item.fonte)

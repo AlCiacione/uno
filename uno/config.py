@@ -161,14 +161,21 @@ UI_ISOLA_IN_ASCOLTO = False
 LIVE_IDLE_CLOSE_SECONDS = 180         # chiude la sessione Gemini Live dopo N secondi di inattivita'
 CONTEXT_POLL_SECONDS = 1.5            # polling locale finestra attiva / fullscreen / mic / risorse
 NOTIFICATIONS_POLL_SECONDS = 3.0      # polling fallback notifiche Windows (se whitelist non vuota)
-# App consentite per gli annunci notifiche (match case-insensitive); [] = disattivo di default.
-# Esempi: ["WhatsApp", "Telegram", "Outlook", "Thunderbird", "Discord"]
-NOTIFICATIONS_WHITELIST = []
-# Cartelle osservate per file completati; [] = disattivo di default. Esempio: ["Download"]
-WATCHED_DIRS = []
-PROACTIVE_COOLDOWN_SECONDS = 1800     # 30 min tra annunci informativi
+NOTIFICATIONS_WHITELIST = ["WhatsApp", "Telegram", "Discord"]
+NOTIFICATIONS_GROUP_WINDOW_SECONDS = 20.0
+NOTIFICATIONS_BURST_RESET_SECONDS = 300.0
+WATCHED_DIRS = ["download"]
+WATCHED_MIN_BYTES = 1_000_000
+PROACTIVE_COOLDOWN_SECONDS = 1800     # 30 min tra annunci informativi per fonte
 PROACTIVE_DEFER_TTL_SECONDS = 7200    # TTL max (2 ore) per annunci differiti durante DND
+PROACTIVE_REPLY_WINDOW_SECONDS = 8.0  # finestra a 0 token per rispondere dopo annunci urgenti/riepiloghi
 DND_RELEASE_STABLE_SECONDS = 3.0      # secondi di DND libero prima di rilasciare la coda differita
+DND_ORARI = [("23:30", "08:00")]      # fasce orarie automatiche Non disturbare
+NET_CHECK_SECONDS = 45.0              # controllo leggero connettivita' nel ContextWatcher
+NET_OFFLINE_ALERT_SECONDS = 60.0
+NET_RETURN_MIN_OFFLINE_SECONDS = 300.0
+BATTERY_LOW_PCT = 15
+BATTERY_REARM_PCT = 30
 
 # --- UNO 3.0: Consapevolezza del contesto e Privacy Screenshot (Fase C + F4) ---
 CONTEXT_TO_LIVE = True

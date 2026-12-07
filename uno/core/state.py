@@ -77,6 +77,9 @@ condizioni: dict[str, tuple[str, str, float, str]] = {}  # codice -> (livello, t
 pc_state = PCState()
 phase = AgentPhase.IDLE
 event_bus = None
+dnd_fino_a: float | None = None      # timestamp epoch fino a cui Non disturbare manuale e' attivo
+rete_ok = True                        # stato connettivita' aggiornato dal ContextWatcher (D5 -> G2)
+policy_ref = None                     # riferimento a PolicyEngine per il tool avvisi() (D4)
 
 
 def segnala(codice: str, testo: str, livello: str = "avviso") -> None:

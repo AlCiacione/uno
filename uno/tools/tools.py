@@ -924,6 +924,31 @@ def nuova_sessione():
     return "Nuova sessione richiesta: il contesto verra' ripulito a fine turno."
 
 
+def non_disturbare(minuti=60):
+    """Tool LLM: attiva o disattiva la modalita' Non disturbare manuale (minuti <= 0 la toglie)."""
+    try:
+        m = float(minuti)
+    except (TypeError, ValueError):
+        return "Errore: specifica il numero di minuti."
+    if m <= 0:
+        state.dnd_fino_a = None
+        return "Non disturbare disattivato."
+    m = min(m, 1440.0)
+    state.dnd_fino_a = time.time() + m * 60.0
+    return f"Non disturbare attivo per {int(round(m))} minuti."
+
+
+def avvisi(azione="recenti"):
+    """Tool LLM: legge gli avvisi extra accodati nei riepiloghi ('cosa mi sono perso')."""
+    pol = state.policy_ref
+    if pol is None:
+        return "Nessun avviso recente."
+    extra = pol.perse_recenti()
+    if not extra:
+        return "Non ci sono altri avvisi in sospeso."
+    return "Altri avvisi: " + "; ".join(extra[:10])
+
+
 # --- Registro strumenti: dispatch + schema per l'LLM ----------------------
 # AVAILABLE_TOOLS: tabella di dispatch Python (nome -> funzione) usata per eseguire
 # la tool call scelta dall'LLM.
@@ -939,6 +964,8 @@ AVAILABLE_TOOLS = {
     'pc': pc,
     'memoria': memoria,
     'nuova_sessione': nuova_sessione,
+    'non_disturbare': non_disturbare,
+    'avvisi': avvisi,
 }
 
 # TOOLS_SCHEMA: schema JSON (formato OpenAI-compatibile) inviato all'LLM perche' sappia
@@ -1111,6 +1138,32 @@ TOOLS_SCHEMA = [
             "name": "nuova_sessione",
             "description": "Azzera la sessione vocale ripulendo dati esterni non fidati letti in precedenza.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "non_disturbare",
+            "description": "Attiva 'Non disturbare' per N minuti (default 60), oppure 0 per disattivarlo.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "minuti": {"type": "number", "description": "Durata in minuti; 0 per togliere."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "avvisi",
+            "description": "Mostra gli avvisi extra non letti nel riepilogo ('cosa mi sono perso').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "azione": {"type": "string", "enum": ["recenti"]},
+                },
+            },
         },
     },
 ]

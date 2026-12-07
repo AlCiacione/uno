@@ -7,6 +7,7 @@ import functools
 import os
 import re
 import shutil
+import socket
 import sys
 import time
 import winreg
@@ -289,6 +290,21 @@ def _is_mic_in_use_by_others() -> bool:
     return _check_mic_key(winreg.HKEY_CURRENT_USER, base)
 
 
+def _probe_rete() -> bool:
+    """Verifica leggera connettivita': interfacce locali prima, poi connect TCP:443 a 1.1.1.1."""
+    try:
+        stats = psutil.net_if_stats()
+        if stats and not any(st.isup and "loopback" not in name.lower() for name, st in stats.items()):
+            return False
+    except Exception:
+        pass
+    try:
+        with socket.create_connection(("1.1.1.1", 443), timeout=2.0):
+            return True
+    except OSError:
+        return False
+
+
 def snapshot_pc_state() -> state.PCState:
     """Raccoglie uno snapshot locale sincrono dello stato del PC (0 token)."""
     _hwnd, proc_name, raw_title, is_fs = _finestra_attiva()
@@ -332,6 +348,10 @@ class ContextWatcher:
         self._wer_known: set[str] | None = None
         self._long_last_check = 0.0
         self._tracked_procs: dict[tuple[int, float], tuple[str, float]] = {}
+        self._battery_alerted = False
+        self._net_last_check = 0.0
+        self._offline_since: float | None = None
+        self._offline_alerted = False
 
     def _check_anomalies(self, pc: state.PCState, now: float) -> list[tuple[str, str]]:
         alerts: list[tuple[str, str]] = []
@@ -449,6 +469,49 @@ class ContextWatcher:
                 alerts.append((f"long_proc:{stem}:{key[0]}", msg))
         return alerts
 
+    def _check_battery(self) -> list[tuple[str, str]]:
+        """Avvisa una sola volta sotto il 15% senza alimentatore; si riarma >= 30% o su rete AC."""
+        try:
+            bat = psutil.sensors_battery()
+        except Exception:
+            bat = None
+        if bat is None:
+            return []
+        pct = float(bat.percent)
+        plugged = bool(bat.power_plugged)
+        if plugged or pct >= config.BATTERY_REARM_PCT:
+            self._battery_alerted = False
+            return []
+        if not plugged and pct < config.BATTERY_LOW_PCT and not self._battery_alerted:
+            self._battery_alerted = True
+            return [("sys_battery_low", f"Batteria scarica al {int(round(pct))}%: collega l'alimentatore.")]
+        return []
+
+    def _check_network(self, now: float) -> list[tuple[str, str]]:
+        """Controlla la rete ogni NET_CHECK_SECONDS (mai dentro snapshot_pc_state)."""
+        if self._net_last_check > 0.0 and (now - self._net_last_check) < config.NET_CHECK_SECONDS:
+            return []
+        self._net_last_check = now
+        online = _probe_rete()
+        state.rete_ok = online
+        alerts: list[tuple[str, str]] = []
+        if online:
+            state.risolvi("rete_offline")
+            if self._offline_since is not None:
+                dur = now - self._offline_since
+                self._offline_since = None
+                if self._offline_alerted and dur >= config.NET_RETURN_MIN_OFFLINE_SECONDS:
+                    alerts.append(("sys_net_back", "Rete tornata."))
+                self._offline_alerted = False
+        else:
+            if self._offline_since is None:
+                self._offline_since = now
+            elif not self._offline_alerted and (now - self._offline_since) >= config.NET_OFFLINE_ALERT_SECONDS:
+                self._offline_alerted = True
+                state.segnala("rete_offline", "Senza rete", "avviso")
+                alerts.append(("sys_net_down", "Sono offline."))
+        return alerts
+
     async def run(self, stop_event: asyncio.Event) -> None:
         logger.info("[DAEMON] ContextWatcher avviato")
         while not stop_event.is_set():
@@ -468,6 +531,20 @@ class ContextWatcher:
                         "proactive_notice",
                         {"text": text, "key": key},
                         source="context_watcher",
+                    )
+                for key, text in self._check_battery():
+                    await self.bus.emit(
+                        Priority.PROACTIVE_URGENT,
+                        "proactive_notice",
+                        {"text": text, "key": key},
+                        source="context_watcher",
+                    )
+                for key, text in await asyncio.to_thread(self._check_network, pc.updated_at):
+                    await self.bus.emit(
+                        Priority.PROACTIVE_INFO,
+                        "proactive_notice",
+                        {"text": text, "key": key, "fonte": "rete"},
+                        source="network",
                     )
                 for key, text in await asyncio.to_thread(self._check_long_processes, pc.updated_at):
                     await self.bus.emit(

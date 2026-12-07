@@ -48,6 +48,9 @@ def _reset_module_states() -> None:
     live._sessione_token = 0
     live._ultimo_contesto_inviato = None
     state.pc_state = state.PCState()
+    state.dnd_fino_a = None
+    state.rete_ok = True
+    state.policy_ref = None
     tts._sapi_latched = False
     tts._last_out_cb_ts = 0.0
     tts._ring_buffer.clear()
@@ -78,10 +81,19 @@ def _isolate_global_state(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONSUMI_FILE", str(tmp_path / "consumi.json"))
     monkeypatch.setattr(config, "LOG_FILE_METRICHE", str(tmp_path / "metriche.jsonl"))
     monkeypatch.setattr(config, "PREFERENZE_FILE", str(tmp_path / "preferenze.json"))
+    monkeypatch.setattr(config, "DND_ORARI", [])
+    monkeypatch.setattr(config, "PROACTIVE_REPLY_WINDOW_SECONDS", 0.0)
+    monkeypatch.setattr(config, "WATCHED_DIRS", [])
+    monkeypatch.setattr(config, "NOTIFICATIONS_WHITELIST", [])
     if "network" not in request.keywords:
+        from uno.daemon import context_watcher as cw
         monkeypatch.setattr(providers, "deepseek", None)
+        monkeypatch.setattr(cw, "_probe_rete", lambda: True)
     saved = {
         "pc_state": state.pc_state,
+        "dnd_fino_a": state.dnd_fino_a,
+        "rete_ok": state.rete_ok,
+        "policy_ref": state.policy_ref,
         "phase": state.phase,
         "muted": state.muted,
         "mic_off": state.mic_off,

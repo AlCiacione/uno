@@ -30,6 +30,29 @@ def _e_frase_chiusura(testo: str) -> bool:
     return norm in config.CLOSE_CONVERSATION_PHRASES
 
 
+def _fonte_da_evento(ev: Event) -> str:
+    """Normalizza la fonte dell'annuncio per cooldown separati (chat/download/rete/generale)."""
+    if ev.source == "notifications":
+        return "chat"
+    if ev.source == "file_watcher":
+        return "download"
+    if ev.source == "network":
+        return "rete"
+    return str((ev.payload or {}).get("fonte") or "generale")
+
+
+def _registra_annuncio_in_live(testo: str, source: str = "") -> None:
+    """Accoda in Live cio' che UNO ha appena detto con Edge (solo contesto pendente, 0 token)."""
+    if not testo:
+        return
+    contenuto = (
+        security.frame_untrusted("ANNUNCIO ESTERNO", testo, taint=False)
+        if source in ("file_watcher", "notifications")
+        else testo
+    )
+    live.accoda_contesto(f"[ANNUNCIO DI UNO, già detto a voce] {contenuto}")
+
+
 def _log_latency():
     """Una riga per ciclo: tempi misurati dalla fine del parlato dell'utente."""
     t = state.timing
@@ -227,6 +250,7 @@ class Orchestrator:
     ):
         self.bus = bus or EventBus()
         self.policy = policy or PolicyEngine()
+        state.policy_ref = self.policy
         self.on_shutdown_hooks = list(on_shutdown_hooks or [])
         self.speak_fn = speak_fn or _default_proactive_speak
         self.maintenance_interval = maintenance_interval
@@ -424,18 +448,56 @@ class Orchestrator:
         tts.drain_pending()
         self._start_conversa(prebuffer=prebuf)
 
-    def _try_speak_proactive(self, text: str, priority: int) -> bool:
+    def _try_speak_proactive(self, text: str, priority: int, *, fonte: str = "generale") -> bool:
         if not state.processing_lock.acquire(blocking=False):
             return False
         try:
             self.speak_fn(text)
-            self.policy.record_spoken(priority)
+            self.policy.record_spoken(priority, fonte=fonte)
             return True
         except Exception as e:
             logger.warning(f"[ORCH] annuncio proattivo fallito: {e}")
             return False
         finally:
             state.processing_lock.release()
+
+    def _avvia_finestra_risposta(self) -> None:
+        """Finestra di ascolto a 0 token dopo annunci urgenti o riepiloghi: apre Live solo se parli."""
+        dur = config.PROACTIVE_REPLY_WINDOW_SECONDS
+        if (
+            dur <= 0
+            or state.stop_event.is_set()
+            or self._conversazione.is_set()
+            or state.muted
+            or state.mic_off
+            or state.mic_assente
+        ):
+            return
+
+        def _finestra():
+            if not state.processing_lock.acquire(blocking=False):
+                return
+            prebuf = None
+            try:
+                if state.stop_event.is_set() or self._conversazione.is_set() or state.muted:
+                    return
+                state.phase = state.AgentPhase.LISTENING
+                prebuf = vad.ascolta_inizio_voce(
+                    dur,
+                    interrompi=lambda: self._conversazione.is_set() or state.stop_event.is_set(),
+                )
+            finally:
+                state.phase = state.AgentPhase.IDLE
+                state.processing_lock.release()
+
+            if (
+                prebuf is not None
+                and not self._conversazione.is_set()
+                and not state.stop_event.is_set()
+            ):
+                self._start_conversa(prebuffer=prebuf)
+
+        threading.Thread(target=_finestra, daemon=True, name="uno-reply-window").start()
 
     def _speak_blocking(self, text: str) -> None:
         if not state.processing_lock.acquire(timeout=2.0):
@@ -553,21 +615,33 @@ class Orchestrator:
             await self._do_proactive(ev, text)
 
     async def _do_proactive(self, ev: Event, text: str) -> None:
-        modo = self.policy.come_consegnare(ev.priority, conversazione=self._conversazione.is_set())
+        fonte = _fonte_da_evento(ev)
+        modo = self.policy.come_consegnare(
+            ev.priority, conversazione=self._conversazione.is_set(), fonte=fonte
+        )
         metrica("annuncio", fonte=ev.source or ev.kind, priorita=int(ev.priority), consegna=modo.value)
         if modo == Consegna.IN_CONVERSAZIONE:
             self._accoda_lettura("urgente", None, text)
             return
         if modo == Consegna.SUONO_E_CODA:
             earcon.play("promemoria")
-            self.policy.defer(ev, suonato=True)
+            self.policy.defer(ev, suonato=True, fonte=fonte)
             return
         if modo == Consegna.CODA:
-            self.policy.defer(ev)
+            self.policy.defer(ev, fonte=fonte)
             return
-        spoken = await asyncio.to_thread(self._try_speak_proactive, text, int(ev.priority))
+        spoken = await asyncio.to_thread(self._try_speak_proactive, text, int(ev.priority), fonte=fonte)
         if not spoken:
-            self.policy.defer(ev)
+            self.policy.defer(ev, fonte=fonte)
+            return
+        _registra_annuncio_in_live(text, source=ev.source)
+        if (
+            int(ev.priority) == Priority.PROACTIVE_URGENT
+            and not state.stop_event.is_set()
+            and not self._conversazione.is_set()
+            and not state.muted
+        ):
+            self._avvia_finestra_risposta()
 
     async def _handle_context_transition(self, kind: str) -> None:
         if self._proactive_lock is None:
@@ -585,6 +659,8 @@ class Orchestrator:
             spoken = await asyncio.to_thread(self._try_speak_proactive, text, max_prio)
             if spoken:
                 self.policy.commit_deferred(items, record=True)
+                if not state.stop_event.is_set() and not self._conversazione.is_set() and not state.muted:
+                    self._avvia_finestra_risposta()
 
     async def _maintenance_loop(self) -> None:
         assert self._stop_async is not None
@@ -604,6 +680,9 @@ class Orchestrator:
                 spoken = await asyncio.to_thread(self._try_speak_proactive, summary, max_prio)
                 if spoken:
                     self.policy.commit_deferred(items, record=False)
+                    _registra_annuncio_in_live(summary, source="riepilogo")
+                    if not state.stop_event.is_set() and not self._conversazione.is_set() and not state.muted:
+                        self._avvia_finestra_risposta()
 
             if config.LIVE_IDLE_CLOSE_SECONDS > 0:
                 await asyncio.to_thread(live.chiudi_se_inattivo, config.LIVE_IDLE_CLOSE_SECONDS)

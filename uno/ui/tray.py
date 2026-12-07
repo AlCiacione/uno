@@ -1,6 +1,8 @@
 """Icona nell'area di notifica (tray) di Windows con menu e tooltip di stato."""
+from datetime import datetime, timedelta
 from functools import lru_cache
 import os
+import time
 
 from PIL import Image, ImageDraw
 import pystray
@@ -68,6 +70,8 @@ def componi_tooltip(
     mic_off: bool,
     mic_assente: bool,
     condizioni: list[Condizione],
+    *,
+    dnd_attivo: bool = False,
 ) -> str:
     """Costruisce il tooltip tray troncato entro il limite Win32 (120 char)."""
     parti: list[str] = []
@@ -84,6 +88,8 @@ def componi_tooltip(
         parti.append("Microfono spento")
     if muted:
         parti.append("Muto")
+    if dnd_attivo:
+        parti.append("Non disturbare")
     if not parti:
         stato_txt = _FASE_LABEL.get(phase, "")
         testo = f"UNO · {stato_txt}" if stato_txt else "UNO"
@@ -105,6 +111,22 @@ def _toggle_mic(_icon=None, _item=None) -> None:
         state.mic_off = not state.mic_off
 
 
+def _dnd_ora(_icon=None, _item=None) -> None:
+    state.dnd_fino_a = time.time() + 3600.0
+
+
+def _dnd_domani(_icon=None, _item=None) -> None:
+    ora = datetime.now()
+    domani = (ora + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+    if ora.hour < 8:
+        domani = ora.replace(hour=8, minute=0, second=0, microsecond=0)
+    state.dnd_fino_a = domani.timestamp()
+
+
+def _dnd_togli(_icon=None, _item=None) -> None:
+    state.dnd_fino_a = None
+
+
 class TrayIcon:
     """Gestisce l'icona di sistema pystray su thread separato."""
 
@@ -124,6 +146,15 @@ class TrayIcon:
                 "Microfono spento",
                 _toggle_mic,
                 checked=lambda _item: bool(state.mic_off),
+            ),
+            pystray.MenuItem(
+                "Non disturbare",
+                pystray.Menu(
+                    pystray.MenuItem("1 ora", _dnd_ora),
+                    pystray.MenuItem("Fino a domani mattina", _dnd_domani),
+                    pystray.MenuItem("Togli", _dnd_togli),
+                ),
+                checked=lambda _item: bool(state.dnd_fino_a and time.time() < state.dnd_fino_a),
             ),
             pystray.MenuItem(
                 "Microfono…",
@@ -155,7 +186,8 @@ class TrayIcon:
         if self._stopped:
             return
         key = chiave_icona(state.muted, state.mic_off, state.mic_assente, condizioni)
-        tip = componi_tooltip(phase, state.muted, state.mic_off, state.mic_assente, condizioni)
+        dnd = bool(state.dnd_fino_a and time.time() < state.dnd_fino_a)
+        tip = componi_tooltip(phase, state.muted, state.mic_off, state.mic_assente, condizioni, dnd_attivo=dnd)
         if key != self._last_key:
             try:
                 self._icon.icon = disegna_icona_tray(key)

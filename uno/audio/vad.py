@@ -507,3 +507,41 @@ def stream_utterance_with_vad(
         _capturing.clear()
 
     return is_speaking
+
+
+def ascolta_inizio_voce(max_wait_seconds: float, interrompi=None) -> np.ndarray | None:
+    """Attende fino a `max_wait_seconds` col solo Silero VAD locale (0 token Live).
+
+    Ritorna il prebuffer PCM int16 se rileva parlato, None su silenzio o stop."""
+    global _barge_coda
+    if max_wait_seconds <= 0 or state.mic_off or state.mic_assente:
+        return None
+    _vad_reset()
+    pre_buffer: deque[np.ndarray] = deque(maxlen=5)
+    while not state.audio_queue.empty():
+        try:
+            state.audio_queue.get_nowait()
+        except queue.Empty:
+            break
+
+    start = time.monotonic()
+    _capturing.set()
+    try:
+        while not state.stop_event.is_set() and not state.mic_off and not state.mic_assente:
+            if interrompi is not None and interrompi():
+                return None
+            if (time.monotonic() - start) > max_wait_seconds:
+                return None
+            try:
+                chunk = state.audio_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            chunk_i16 = np.clip(np.round(chunk * 32768.0), -32768, 32767).astype(np.int16)
+            if _vad_score(chunk) > config.VAD_CONFIDENCE_THRESHOLD:
+                with _coda_lock:
+                    _barge_coda = []
+                return np.concatenate([*pre_buffer, chunk_i16])
+            pre_buffer.append(chunk_i16)
+    finally:
+        _capturing.clear()
+    return None

@@ -12,7 +12,7 @@ def test_scan_once_requires_stable_size_and_ignores_temp_and_hidden_files(tmp_pa
     report = tmp_path / "report.pdf"
     report.write_bytes(b"abc")
 
-    watcher = FileWatcher(bus=None, watched_dirs=[str(tmp_path)])
+    watcher = FileWatcher(bus=None, watched_dirs=[str(tmp_path)], min_bytes=1)
     dirs = [str(tmp_path)]
 
     # 1o scan: registra solo la dimensione iniziale -> nessun annuncio.
@@ -37,7 +37,7 @@ async def test_file_watcher_run_ignores_preexisting_files_and_emits_new_ones(tmp
     preexisting.write_bytes(b"old")
 
     bus = EventBus(asyncio.get_running_loop())
-    watcher = FileWatcher(bus=bus, watched_dirs=[str(tmp_path)], poll_seconds=0.02)
+    watcher = FileWatcher(bus=bus, watched_dirs=[str(tmp_path)], poll_seconds=0.02, min_bytes=1)
     stop = asyncio.Event()
     task = asyncio.create_task(watcher.run(stop))
 

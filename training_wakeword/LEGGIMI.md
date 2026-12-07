@@ -51,14 +51,21 @@ Si addestra solo il classificatore finale di openWakeWord. I modelli `melspectro
 
 ## Notebook italiano (dal 6/12): `train_wakeword_italiano.ipynb`
 
-È il notebook che hai usato su Colab, già adattato all'italiano: le ~900 voci sintetiche pronunciano "ehi uno" con i suoni italiani, le frasi negative sono quelle italiane, ci sono le voci Piper paola e riccardo e il peso dei negativi non raddoppia più da solo. La cella per i nostri WAV (12b) è già dentro. Le modifiche sono spiegate nella prima cella.
+È il notebook che hai usato su Colab, adattato all'italiano e corretto dopo le prove del 6-7/12:
+- frasi negative italiane;
+- voci Piper paola e riccardo, 600 positivi ciascuna;
+- voci libritts in inglese, solo 500;
+- il peso dei negativi non raddoppia più da solo;
+- un controllo ascolto prima di addestrare.
 
-1. **Colab → File → Carica blocco note** e scegli `training_wakeword\train_wakeword_italiano.ipynb`.
-2. **Runtime → Cambia tipo di runtime → GPU** (L4 o T4) e, se c'è, RAM elevata.
-3. **Lo zip** è lo stesso `ehi_uno_dati.zip` già su Drive: non serve ricaricarlo.
-4. **Esegui le sezioni in ordine, una alla volta.** Alla cella 3 (patch) controlla le righe con `->`: mostrano come espeak pronuncia le frasi in italiano. Se compare `MANCANTI`, o una cella si ferma con un errore, mandami l'output.
-5. **Durata:** la generazione delle voci (sezione 11) produce 2000 esempi invece di 500 e ci mette circa il quadruplo. In tutto conta 2-3 ore su T4.
-6. **Mandami** il file `.onnx` e gli ultimi numeri della sezione 14.
+La cella per i nostri WAV (12b) è già dentro. Le modifiche, e cosa fa ogni cella, sono spiegate nella prima cella.
+
+1. **Se hai registrato esempi nuovi, rifai lo zip** (comando nel [passo 1 di Colab](#1-preparare-lo-zip-sul-pc)). Poi su Drive, in "Trainind wakeword", **cancella il vecchio `ehi_uno_dati.zip` prima di caricare quello nuovo**.
+2. **Colab → File → Carica blocco note** e scegli `training_wakeword\train_wakeword_italiano.ipynb`.
+3. **Runtime → Cambia tipo di runtime → GPU** (L4 o T4) e, se c'è, RAM elevata.
+4. **Esegui le sezioni in ordine, una alla volta.** Alla sezione 12a ascolta i 6 clip. Se una cella si ferma con un errore, mandami l'output.
+5. **Durata:** in tutto 1,5-2,5 ore su T4, quasi tutte per i download della sezione 7.
+6. **Mandami** il file `.onnx`, le ultime righe delle sezioni 14 e 15 e com'erano i 6 audio.
 
 Le istruzioni sotto valgono per il notebook originale in inglese.
 

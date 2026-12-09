@@ -87,6 +87,8 @@ def test_promemoria_processo_and_invalid_action():
     assert "serve il nome" in promemoria("processo", "a;b")
     assert "serve il nome" in promemoria("processo", "")
     assert "non è in esecuzione" in promemoria("processo", "processo_inesistente_xyz.exe")
+    assert promemoria("processo", "explorer").startswith("Errore")
+    assert promemoria("processo", "explorer.exe").startswith("Errore")
     assert promemoria("sveglia", "5").startswith("Errore")
 
 

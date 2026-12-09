@@ -37,7 +37,7 @@ from . import apprendimento, pensa
 history = deque(maxlen=config.LIVE_STORIA_MESSAGGI)  # ultimi messaggi {role, content}
 
 AVAILABLE_TOOLS["pensaci_bene"] = pensa.pensaci_bene  # solo Live lo dichiara al modello
-_ATTESA_PRIMO_AUDIO = 40.0   # oltre, il turno e' considerato perso (turni normali)
+_ATTESA_PRIMO_AUDIO = 15.0   # oltre, il turno e' considerato perso (turni normali)
 _ATTESA_TOOL_LENTO = 120.0   # soglia estesa mentre ci sono tool lenti pendenti (es. pensaci_bene)
 _PAUSA_GRUPPO = 0.3          # se manca turn_complete, quanto aspettare altre tool call
 _MAX_IN_PROGRESS = 90.0      # col thinking il modello puo' dire "riprovo" all'infinito senza chiudere
@@ -148,8 +148,8 @@ ERRORI_LIVE = {
     "rete": ("Sono senza rete.", "Senza rete", "avviso", True),
     "chiave": ("La chiave di Gemini non funziona.", "Chiave Gemini non valida", "errore", False),
     "quota": ("Ho finito la quota di Gemini per ora.", "Quota Gemini finita", "errore", False),
-    "server": ("Google non risponde, riprovo.", "Google non risponde", "avviso", True),
-    "altro": ("Qualcosa non va con Live, guarda il log.", "Errore Live", "errore", True),
+    "server": ("Google non risponde, riprovo.", "Google non risponde", "avviso", False),
+    "altro": ("Qualcosa non va con Live, guarda il log.", "Errore Live", "errore", False),
 }
 
 

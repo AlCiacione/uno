@@ -305,3 +305,30 @@ def test_post_barge_in_usa_silence_duration_08(monkeypatch):
     run_interaction_cycle(bip=False, prebuffer=np.zeros(160, dtype=np.int16))
 
     assert seen["silence_duration"] == pytest.approx(config.POST_BARGE_IN_SILENCE_DURATION)
+
+
+def test_live_server_timeout_non_resetta_conversazione(monkeypatch):
+    from uno.llm import live
+
+    monkeypatch.setattr("uno.core.orchestrator.tts.say", lambda _txt, **_kw: None)
+    monkeypatch.setattr("uno.core.orchestrator.tts.wait_idle", lambda timeout=0.5: True)
+    monkeypatch.setattr("uno.core.orchestrator.tts.drain_pending", lambda: None)
+    monkeypatch.setattr("uno.core.orchestrator.earcon.play", lambda _n: None)
+    monkeypatch.setattr("uno.core.orchestrator.live.prepara", lambda: None)
+    monkeypatch.setattr("uno.core.orchestrator.vad.stream_utterance_with_vad", lambda **_kw: True)
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "fake-key")
+    monkeypatch.setattr(
+        state.tts_queue,
+        "put",
+        lambda item, **_kw: item[2].set() if item[2] is not None else None,
+    )
+
+    def _raise_server(_cq):
+        err = live.LiveGiu("Live non risponde")
+        err.tipo = "server"
+        raise err
+
+    monkeypatch.setattr("uno.core.orchestrator.live.avvia_stream", _raise_server)
+
+    assert run_interaction_cycle(bip=False) is False
+    assert "live_server" in [c[0] for c in state.condizioni_attive()]

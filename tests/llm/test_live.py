@@ -360,3 +360,5 @@ def test_turno_stream_chunks_oversized_audio_and_classifies_live_timeout(monkeyp
     assert b"".join(sessione.audio) == pcm.tobytes()
     assert live.classifica_errore(TimeoutError("Live non risponde")) == "server"
     assert live.classifica_errore(TimeoutError("Live resta IN_PROGRESS")) == "server"
+    assert live._ATTESA_PRIMO_AUDIO <= 15.0
+    assert live.ERRORI_LIVE["server"][3] is False

@@ -1,0 +1,75 @@
+{
+  "_formato": "Ogni caso: frase detta a Uno, contesto facoltativo (turni precedenti) e chiamate attese al PRIMO giro di tool. 'atteso': [] = nessun tool. 'tool' puo' essere una lista di alternative accettate. Valori degli argomenti: stringa = uguale (maiuscole ignorate); {contiene}, {regex}, {numero, tolleranza}, {uno_di}, {assente}. 'extra_ok': true accetta chiamate in piu'.",
+  "casi": [
+    {"id": "meteo_citta", "frase": "che tempo fa a Milano", "atteso": [{"tool": "get_weather", "args": {"city": {"contiene": "milano"}}}]},
+    {"id": "meteo_domani", "frase": "domani piove a Bologna?", "atteso": [{"tool": "get_weather", "args": {"city": {"contiene": "bologna"}}}]},
+    {"id": "meteo_seguito", "contesto": [{"ruolo": "utente", "testo": "che tempo fa a Torino"}, {"ruolo": "uno", "testo": "A Torino ci sono 12 gradi e cielo nuvoloso."}], "frase": "e a Genova?", "atteso": [{"tool": "get_weather", "args": {"city": {"contiene": "genova"}}}]},
+
+    {"id": "web_notizia", "frase": "chi ha vinto la partita dell'Inter ieri sera", "atteso": [{"tool": "search_web"}]},
+    {"id": "web_cerca", "frase": "cerca le ultime notizie sullo sciopero dei treni", "atteso": [{"tool": "search_web", "args": {"query": {"regex": "sciopero"}}}]},
+    {"id": "web_parallelo", "frase": "cercami il prezzo della PlayStation 6 e anche quello della nuova Xbox", "atteso": [{"tool": "search_web", "args": {"query": {"regex": "playstation|ps ?6"}}}, {"tool": "search_web", "args": {"query": {"contiene": "xbox"}}}]},
+    {"id": "no_ora", "frase": "che ore sono", "atteso": []},
+    {"id": "no_data", "frase": "che giorno è oggi", "atteso": []},
+
+    {"id": "pagina_riassunto", "frase": "riassumimi questa pagina https://www.ilpost.it/2026/12/01/manovra-economica/", "atteso": [{"tool": "leggi_pagina", "args": {"url": {"contiene": "ilpost.it"}}}]},
+    {"id": "pagina_domanda", "frase": "su https://example.com/prezzi dimmi quanto costa il piano base", "atteso": [{"tool": "leggi_pagina", "args": {"url": {"contiene": "example.com/prezzi"}, "domanda": {"contiene": "base"}}}]},
+
+    {"id": "calc_molt", "frase": "quanto fa 347 per 29", "atteso": [{"tool": "calculate", "args": {"expression": {"regex": "347\\s*\\*\\s*29|29\\s*\\*\\s*347"}}}]},
+    {"id": "calc_radice", "frase": "quanto fa la radice quadrata di 2 per mille", "atteso": [{"tool": "calculate", "args": {"expression": {"contiene": "sqrt"}}}]},
+    {"id": "calc_percento", "frase": "quanto è il 18 per cento di 2350", "atteso": [{"tool": "calculate"}]},
+
+    {"id": "wolfram_unita", "frase": "quanti chilometri sono 26 miglia", "atteso": [{"tool": "wolfram_alpha"}]},
+    {"id": "wolfram_equazione", "frase": "risolvi x al quadrato meno 5 x più 6 uguale a zero", "atteso": [{"tool": ["wolfram_alpha", "python"]}]},
+    {"id": "wolfram_fatto", "frase": "quanto dista adesso Marte dalla Terra", "atteso": [{"tool": ["wolfram_alpha", "search_web"]}]},
+
+    {"id": "app_spotify", "frase": "apri spotify", "atteso": [{"tool": "open_app", "args": {"app_name": {"contiene": "spotify"}}}]},
+    {"id": "app_blocco_note", "frase": "apri il blocco note", "atteso": [{"tool": "open_app", "args": {"app_name": {"regex": "blocco|notepad"}}}]},
+    {"id": "url_youtube", "frase": "aprimi youtube", "atteso": [{"tool": "open_url", "args": {"url": {"contiene": "youtube"}}}]},
+    {"id": "url_dominio", "frase": "vai su repubblica.it", "atteso": [{"tool": "open_url", "args": {"url": {"contiene": "repubblica.it"}}}]},
+    {"id": "url_amazon", "frase": "apri amazon", "atteso": [{"tool": "open_url", "args": {"url": {"contiene": "amazon"}}}]},
+    {"id": "app_chrome", "frase": "apri chrome", "atteso": [{"tool": "open_app", "args": {"app_name": {"contiene": "chrome"}}}]},
+
+    {"id": "prom_timer", "frase": "ricordami tra 20 minuti di togliere la pasta", "atteso": [{"tool": "promemoria", "args": {"azione": "timer", "valore": {"numero": 20}, "testo": {"contiene": "pasta"}}}]},
+    {"id": "prom_secondi", "frase": "mettimi un timer di 30 secondi", "atteso": [{"tool": "promemoria", "args": {"azione": "timer", "valore": {"numero": 0.5}}}]},
+    {"id": "prom_alle", "frase": "ricordami alle 18 e 30 di chiamare la mamma", "atteso": [{"tool": "promemoria", "args": {"azione": "alle", "valore": {"contiene": "18:30"}, "testo": {"contiene": "mamma"}}}]},
+    {"id": "prom_domani", "frase": "domani alle 9 ricordami la riunione con il commercialista", "atteso": [{"tool": "promemoria", "args": {"azione": "alle", "valore": {"regex": "^\\d{4}-\\d{2}-\\d{2} 0?9:00$"}, "testo": {"contiene": "commercialista"}}}]},
+    {"id": "prom_ogni_giorno", "frase": "ogni giorno alle 8 ricordami di prendere la pastiglia", "atteso": [{"tool": "promemoria", "args": {"azione": "ogni_giorno", "valore": {"regex": "^0?8:00$"}, "testo": {"contiene": "pastiglia"}}}]},
+    {"id": "prom_processo", "frase": "avvisami quando finisce l'esportazione di Premiere", "atteso": [{"tool": "promemoria", "args": {"azione": "processo", "valore": {"contiene": "premiere"}}}]},
+    {"id": "prom_elenco", "frase": "che promemoria ho attivi?", "atteso": [{"tool": "promemoria", "args": {"azione": "elenco"}}]},
+    {"id": "prom_annulla", "frase": "cancella il promemoria della pasta", "atteso": [{"tool": "promemoria", "args": {"azione": "annulla", "valore": {"contiene": "pasta"}}}]},
+    {"id": "prom_rimanda", "contesto": [{"ruolo": "uno", "testo": "Promemoria: togliere la pasta."}], "frase": "rimandalo di 5 minuti", "atteso": [{"tool": "promemoria", "args": {"azione": "rimanda", "valore": {"numero": 5}}}]},
+
+    {"id": "pc_pausa", "frase": "metti in pausa la musica", "atteso": [{"tool": "pc", "args": {"azione": "play_pausa"}}]},
+    {"id": "pc_volume", "frase": "alza il volume", "atteso": [{"tool": "pc", "args": {"azione": "volume_su"}}]},
+    {"id": "pc_avanti", "frase": "passa alla canzone successiva", "atteso": [{"tool": "pc", "args": {"azione": "avanti"}}]},
+    {"id": "pc_schermo", "frase": "cosa c'è sul mio schermo adesso?", "atteso": [{"tool": "pc", "args": {"azione": "schermo"}}]},
+    {"id": "pc_appunti", "frase": "leggimi quello che ho copiato", "atteso": [{"tool": "pc", "args": {"azione": "appunti"}}]},
+    {"id": "pc_microfono", "frase": "spegni il microfono", "atteso": [{"tool": "pc", "args": {"azione": "microfono_off"}}]},
+
+    {"id": "mem_ricorda", "frase": "ricordati che sono allergico alle arachidi", "atteso": [{"tool": "memoria", "args": {"azione": "ricorda", "fatto": {"contiene": "arachidi"}}}]},
+    {"id": "mem_dimentica", "frase": "dimentica che lavoro a Milano", "atteso": [{"tool": "memoria", "args": {"azione": "dimentica", "fatto": {"contiene": "milano"}}}]},
+    {"id": "mem_no_esplicito", "frase": "sai, a me piace un sacco il jazz", "atteso": []},
+
+    {"id": "dnd_ora", "frase": "non disturbarmi per un'ora", "atteso": [{"tool": "non_disturbare", "args": {"minuti": {"numero": 60}}}]},
+    {"id": "dnd_togli", "frase": "togli il non disturbare", "atteso": [{"tool": "non_disturbare", "args": {"minuti": {"numero": 0}}}]},
+    {"id": "avvisi_persi", "frase": "cosa mi sono perso?", "atteso": [{"tool": "avvisi"}]},
+    {"id": "sessione_reset", "frase": "ricominciamo da capo, azzera la conversazione", "atteso": [{"tool": "nuova_sessione"}]},
+
+    {"id": "file_elenca", "frase": "che file ci sono sul desktop?", "atteso": [{"tool": "file", "args": {"azione": "elenca", "percorso": {"regex": "desktop"}}}]},
+    {"id": "file_scrivi", "frase": "crea un file lista spesa con latte, uova e pane", "atteso": [{"tool": "file", "args": {"azione": "scrivi", "contenuto": {"contiene": "latte"}}}]},
+    {"id": "file_cerca", "frase": "cerca nei documenti il file della fattura", "atteso": [{"tool": "file", "args": {"azione": "cerca", "testo": {"contiene": "fattura"}}}]},
+    {"id": "file_sposta", "frase": "sposta report.pdf dai download ai documenti", "atteso": [{"tool": "file", "args": {"azione": "sposta", "percorso": {"contiene": "report.pdf"}, "destinazione": {"regex": "document"}}}]},
+
+    {"id": "python_grafico", "frase": "fammi un grafico della funzione seno da 0 a 10", "atteso": [{"tool": "python", "args": {"codice": {"contiene": "matplotlib"}}}]},
+    {"id": "shell_git", "frase": "esegui git status nella cartella C:\\progetti\\sito", "atteso": [{"tool": "shell", "args": {"argv": {"contiene": "git"}}}]},
+    {"id": "task_stato", "contesto": [{"ruolo": "utente", "testo": "lancia lo script di backup in background"}, {"ruolo": "uno", "testo": "Avviato in background, ID del task t3."}], "frase": "a che punto è quel task?", "atteso": [{"tool": "task", "args": {"azione": "stato"}}]},
+    {"id": "conferma_si", "contesto": [{"ruolo": "utente", "testo": "sposta report.pdf nei documenti"}, {"ruolo": "uno", "testo": "Serve conferma: spostare report.pdf in Documenti. Confermi?"}], "frase": "sì, vai", "atteso": [{"tool": "conferma"}]},
+    {"id": "ui_word", "frase": "nella finestra di Word premi control s", "atteso": [{"tool": "ui_control", "args": {"azione": {"uno_di": ["shortcut", "inspect_window", "find_elements", "focus"]}}}]},
+    {"id": "browser_treno", "frase": "vai sul sito di Trenitalia e cercami un treno da Milano a Roma per domani mattina", "atteso": [{"tool": "browser", "args": {"azione": "open"}}]},
+    {"id": "pensa_mutuo", "frase": "devo scegliere tra un mutuo a tasso fisso al 3,2 per cento e uno variabile, ragionaci bene su 25 anni", "atteso": [{"tool": "pensaci_bene"}]},
+
+    {"id": "no_saluto", "frase": "ciao, come stai?", "atteso": []},
+    {"id": "no_barzelletta", "frase": "raccontami una barzelletta", "atteso": []},
+    {"id": "no_grazie", "frase": "grazie mille", "atteso": []}
+  ]
+}

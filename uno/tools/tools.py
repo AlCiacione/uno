@@ -607,6 +607,8 @@ def promemoria(azione, valore="", testo=""):
         if not re.fullmatch(r"[\w.\- ]{1,64}", valore):
             return "Errore: per 'processo' serve il nome dell'eseguibile in 'valore' (es. fluent.exe)."
         nome = valore if valore.lower().endswith(".exe") else valore + ".exe"
+        if nome.lower() == "explorer.exe":
+            return "Errore: explorer.exe non termina alla fine di una copia file; non posso monitorare trasferimenti di Esplora File."
         try:
             if not _processo_attivo(nome):
                 return f"Errore: il processo {nome} non è in esecuzione."
@@ -1087,11 +1089,12 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "open_app",
-            "description": "Avvia un'applicazione desktop locale dal nome parlato (es. Spotify, Chrome, "
-                            "Blocco note, Word). Gli alias comuni sono risolti internamente.",
+            "description": "Avvia un programma installato sul PC dal nome parlato (es. Spotify, Chrome, "
+                            "Blocco note, Word). Gli alias comuni sono risolti internamente. "
+                            "NON per i siti web (YouTube, Gmail, Netflix...): per quelli usa open_url.",
             "parameters": {
                 "type": "object",
-                "properties": {"app_name": {"type": "string"}},
+                "properties": {"app_name": {"type": "string", "description": "Nome del programma, come detto da Giacomo."}},
                 "required": ["app_name"],
             },
         },
@@ -1100,10 +1103,13 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "open_url",
-            "description": "Apre un URL o dominio nel browser predefinito.",
+            "description": "Apre un sito o un link nel browser normale di Giacomo, perche' lo veda e lo usi lui "
+                            "(es. 'apri YouTube', 'vai su repubblica.it'). E' il tool giusto ogni volta che "
+                            "Giacomo chiede di aprire un sito.",
             "parameters": {
                 "type": "object",
-                "properties": {"url": {"type": "string"}},
+                "properties": {"url": {"type": "string",
+                                       "description": "URL completo o solo il dominio (es. youtube.com)."}},
                 "required": ["url"],
             },
         },
@@ -1114,7 +1120,8 @@ TOOLS_SCHEMA = [
             "name": "promemoria",
             "description": "Promemoria persistenti: 'timer' avvisa dopo N minuti (accetta decimali, es. 0.25 = 15 secondi); "
                            "'alle' avvisa a un orario ('HH:MM' o 'AAAA-MM-GG HH:MM'); 'ogni_giorno' ripete ogni giorno a 'HH:MM'; "
-                           "'rimanda' sposta l'ultimo promemoria di N minuti (default 10); 'processo' avvisa quando un processo termina; "
+                           "'rimanda' sposta l'ultimo promemoria di N minuti (default 10); 'processo' avvisa quando un eseguibile autonomo "
+                           "termina (solo su richiesta esplicita del nome processo: mai explorer.exe per copie file, mai indovinarlo da [CONTESTO PC]); "
                            "'elenco' e 'annulla' gestiscono quelli attivi.",
             "parameters": {
                 "type": "object",

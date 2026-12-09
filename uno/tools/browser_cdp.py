@@ -668,7 +668,10 @@ SCHEMA = [
         "type": "function",
         "function": {
             "name": "browser",
-            "description": "Browser isolato via CDP (profilo dedicato, zero sessioni personali). "
+            "description": "Browser separato, senza account di Giacomo, che usi TU per compiti in piu' passi "
+                           "dentro un sito: cercare con i moduli del sito, cliccare, compilare, scorrere. "
+                           "Non per aprire un sito da mostrare a Giacomo (usa open_url) ne' per leggere "
+                           "una pagina (usa leggi_pagina). "
                            "Azioni: 'open', 'read' (riassunto + ID numerici elementi), 'click', 'type', 'scroll', 'close'.",
             "parameters": {
                 "type": "object",

@@ -22,6 +22,7 @@ from datetime import datetime
 import numpy as np
 
 from .. import config, costi
+from ..agent.worker import worker
 from ..audio import tts
 from ..core import state
 from ..logging_setup import conv_logger, logger, metrica
@@ -416,6 +417,7 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                             _resume_handle = upd.new_handle
                     if getattr(r, "tool_call_cancellation", None):
                         for cid in (r.tool_call_cancellation.ids or ()):
+                            worker.cancel_call(cid)
                             t = pending_tools.pop(cid, None)
                             if t is not None:
                                 t.cancel()
@@ -435,28 +437,33 @@ async def _turno(eventi, testo=None, chunk_queue=None, tools_attivi=None, sistem
                         fcs = list(r.tool_call.function_calls)
                         sicuri = [fc for fc in fcs if _is_parallel_safe(fc.name)]
                         sequenziali = [fc for fc in fcs if not _is_parallel_safe(fc.name)]
+
+                        def _esegui_con_id(call_id, tc_item):
+                            with worker.bind_call(call_id):
+                                return _esegui_tool(tc_item)
+
                         if len(fcs) <= 1 or not sequenziali:
                             for fc in fcs:
                                 tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
                                 nomi[fc.id] = fc.name
-                                pending_tools[fc.id] = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                                pending_tools[fc.id] = asyncio.create_task(asyncio.to_thread(_esegui_con_id, fc.id, tc))
                         else:
-                            async def _esegui_dopo(tc_item, deps):
+                            async def _esegui_dopo(call_id, tc_item, deps):
                                 if deps:
                                     await asyncio.wait(deps)
-                                return await asyncio.to_thread(_esegui_tool, tc_item)
+                                return await asyncio.to_thread(_esegui_con_id, call_id, tc_item)
 
                             deps: list[asyncio.Task] = []
                             for fc in sicuri:
                                 tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
                                 nomi[fc.id] = fc.name
-                                t = asyncio.create_task(asyncio.to_thread(_esegui_tool, tc))
+                                t = asyncio.create_task(asyncio.to_thread(_esegui_con_id, fc.id, tc))
                                 pending_tools[fc.id] = t
                                 deps.append(t)
                             for fc in sequenziali:
                                 tc = {"function": {"name": fc.name, "arguments": json.dumps(fc.args or {})}}
                                 nomi[fc.id] = fc.name
-                                t = asyncio.create_task(_esegui_dopo(tc, list(deps)))
+                                t = asyncio.create_task(_esegui_dopo(fc.id, tc, list(deps)))
                                 pending_tools[fc.id] = t
                                 deps = [t]
                         if pending_tools:

@@ -144,3 +144,21 @@ def test_file_elimina_never_deletes_sandbox_root(sandbox, tmp_path, monkeypatch,
     res = fp.file("elimina", target)
     assert res.startswith("Errore")
     assert sandbox.exists() and (sandbox / "keep.txt").exists()
+
+
+def test_file_protects_uno_critical_files_and_dot_env_suffix(sandbox, tmp_path):
+    from uno.core import security
+
+    (sandbox / "fake.env").write_text("SECRET=123\n", encoding="utf-8")
+    assert fp.file("leggi", "fake.env").startswith("Errore file")
+
+    proj = os.path.dirname(config.BASE_DIR)
+    for target in (config.__file__, os.path.join(proj, ".git", "config"), config.SHELL_ALLOW_FILE):
+        security.clear_pending_actions()
+        state.turno_tainted = False
+        res = fp.file("scrivi", target, contenuto="test")
+        pend = security.get_pending_action()
+        assert res.startswith("IN ATTESA DI CONFERMA"), target
+        assert pend is not None and pend.ui_only is True, target
+        assert "file protetto di UNO o .git" in pend.literal_summary, target
+    security.clear_pending_actions()

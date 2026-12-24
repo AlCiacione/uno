@@ -39,7 +39,7 @@ _ALLOWED_SHORTCUTS = frozenset({
 })
 
 _INTERACTIVE_ROLES = frozenset({
-    "Button", "Edit", "MenuItem", "TabItem", "CheckBox",
+    "Button", "Edit", "Document", "MenuItem", "TabItem", "CheckBox",
     "RadioButton", "ComboBox", "ListItem", "Hyperlink",
 })
 
@@ -61,24 +61,43 @@ def _clean_text(text: str, max_len: int = 60) -> str:
 
 def _finestra_ospitata(hwnd: int) -> int:
     """Le app moderne (Calcolatrice, ...) stanno dentro ApplicationFrameHost: il contenuto e' una
-    CoreWindow di primo livello dell'app, con lo stesso titolo. Ritorna il suo handle, o 0."""
+    CoreWindow figlia (o di primo livello con lo stesso titolo). Ritorna il suo handle, o 0."""
     host = _pid_finestra(hwnd)
     if not host or _norm_proc(_get_process_name(host)) != "applicationframehost":
         return 0
     # Solo le app in UI_WRITE_ALLOWLIST (la Calcolatrice): Posta, Foto e le altre restano dietro il contenitore vietato.
-    titolo, trovate = _get_window_title(hwnd), []
     consentite = {p.strip().lower() for p in config.UI_WRITE_ALLOWLIST if str(p).strip()}
+    trovate: list[int] = []
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def _cerca(h, _l):
-        h = int(h or 0)
-        if _get_window_class(h) == "Windows.UI.Core.CoreWindow" and _get_window_title(h) == titolo                 and _pid_finestra(h) not in (0, host)                 and _norm_proc(_get_process_name(_pid_finestra(h))) in consentite:
-            trovate.append(h)
+    def _match_core(h: int, *, check_title: str | None = None) -> bool:
+        if _get_window_class(h) != "Windows.UI.Core.CoreWindow":
+            return False
+        if check_title is not None and _get_window_title(h) != check_title:
+            return False
+        pid = _pid_finestra(h)
+        return pid not in (0, host) and _norm_proc(_get_process_name(pid)) in consentite
+
+    def _on_child(h, _l):
+        h_int = int(h or 0)
+        if _match_core(h_int):
+            trovate.append(h_int)
             return False
         return True
 
+    _user32.EnumChildWindows(wintypes.HWND(hwnd), win32.EnumWindowsProc(_on_child), 0)
+    if trovate:
+        return trovate[0]
+
+    titolo = _get_window_title(hwnd)
     if titolo:
-        _user32.EnumWindows(_cerca, 0)
+        def _on_top(h, _l):
+            h_int = int(h or 0)
+            if _match_core(h_int, check_title=titolo):
+                trovate.append(h_int)
+                return False
+            return True
+
+        _user32.EnumWindows(win32.EnumWindowsProc(_on_top), 0)
     return trovate[0] if trovate else 0
 
 
@@ -398,7 +417,14 @@ def _focus_com(finestra: str) -> str:
     blocked, reason = _is_read_blocked(proc_name, pid, title=title, class_name=cls)
     if blocked:
         return f"Bloccato: {reason}."
-    if not _focus_hwnd(hwnd):
+    focused = _focus_hwnd(hwnd)
+    if not focused:
+        try:
+            win.SetFocus()
+            focused = _get_foreground_hwnd() == hwnd
+        except Exception:
+            focused = False
+    if not focused:
         return f"Errore: impossibile portare in primo piano '{title}'."
     return f"Finestra '{title}' in primo piano."
 
@@ -427,7 +453,10 @@ def _find_matching_control_com(win, snap: UIElementSnapshot):
 
 def _reverify_window_and_find_com(snap: UIElementSnapshot):
     if not _focus_hwnd(snap.hwnd):
-        raise RuntimeError("impossibile riportare il focus sulla finestra bersaglio")
+        try:
+            _radice_controlli(snap.hwnd).SetFocus()
+        except Exception:
+            raise RuntimeError("impossibile riportare il focus sulla finestra bersaglio")
     time.sleep(0.05)
     fg_hwnd = _get_foreground_hwnd()
     if fg_hwnd != snap.hwnd:

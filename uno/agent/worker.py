@@ -1,13 +1,36 @@
 """Worker asincrono in background per comandi shell e task lenti (> 2s)."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import subprocess
 import threading
+from typing import Callable
 import uuid
+
+import psutil
 
 from .. import config, costi
 from ..core import security, state
 from ..core.events import Priority
 from ..logging_setup import tools_logger
+
+
+def termina_albero(proc: subprocess.Popen | None) -> None:
+    """Termina proc e tutti i processi figli ricorsivamente (evita processi orfani su timeout/cancel)."""
+    if proc is None:
+        return
+    try:
+        figli = psutil.Process(proc.pid).children(recursive=True)
+    except Exception:
+        figli = []
+    for p in figli:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
 
 
 @dataclass
@@ -18,6 +41,7 @@ class WorkerJob:
     done_event: threading.Event
     output: str = ""
     proc: subprocess.Popen | None = None
+    on_cancel: Callable[[], None] | None = None
 
 
 class BackgroundWorker:
@@ -27,6 +51,68 @@ class BackgroundWorker:
         self.max_concurrent = max_concurrent if max_concurrent is not None else config.WORKER_MAX_CONCURRENT
         self._lock = threading.Lock()
         self._jobs: dict[str, WorkerJob] = {}
+        self._tls = threading.local()
+        self._call_jobs: dict[str, set[str]] = {}
+        self._call_procs: dict[str, list[subprocess.Popen]] = {}
+        self._cancelled_calls: set[str] = set()
+
+    @contextmanager
+    def bind_call(self, call_id: str):
+        """Associa la chiamata LLM corrente (tool_call_id) ai job/processi avviati nel thread."""
+        prev = getattr(self._tls, "call_id", None)
+        self._tls.call_id = call_id
+        try:
+            yield
+        finally:
+            self._tls.call_id = prev
+            with self._lock:
+                self._call_jobs.pop(call_id, None)
+                self._call_procs.pop(call_id, None)
+
+    def register_proc(self, proc: subprocess.Popen) -> None:
+        """Collega un Popen al WorkerJob o call_id corrente; se gia' annullato, termina l'albero subito."""
+        job: WorkerJob | None = getattr(self._tls, "job", None)
+        call_id: str | None = getattr(self._tls, "call_id", None)
+        da_fermare = False
+        with self._lock:
+            if job is not None:
+                job.proc = proc
+                da_fermare = job.status == "cancelled"
+            elif call_id:
+                self._call_procs.setdefault(call_id, []).append(proc)
+                da_fermare = call_id in self._cancelled_calls
+        if da_fermare:
+            termina_albero(proc)
+
+    def unregister_proc(self, proc: subprocess.Popen) -> None:
+        job: WorkerJob | None = getattr(self._tls, "job", None)
+        call_id: str | None = getattr(self._tls, "call_id", None)
+        with self._lock:
+            if job is not None and job.proc is proc:
+                job.proc = None
+            if call_id and call_id in self._call_procs:
+                self._call_procs[call_id] = [p for p in self._call_procs[call_id] if p is not proc]
+
+    def cancel_call(self, call_id: str) -> bool:
+        """Annulla tutti i job e i processi associati a un tool_call_id (es. tool_call_cancellation)."""
+        cid = (call_id or "").strip()
+        if not cid:
+            return False
+        with self._lock:
+            if len(self._cancelled_calls) > 200:
+                self._cancelled_calls.clear()
+            self._cancelled_calls.add(cid)
+            tids = list(self._call_jobs.pop(cid, ()))
+            procs = list(self._call_procs.pop(cid, ()))
+        annullati = False
+        for tid in tids:
+            res = self.cancel(tid)
+            if res.startswith("Task ") and "annullato" in res:
+                annullati = True
+        for p in procs:
+            termina_albero(p)
+            annullati = True
+        return annullati
 
     def _check_and_reserve(self) -> str | None:
         with self._lock:
@@ -94,8 +180,8 @@ class BackgroundWorker:
             try:
                 stdout, stderr = proc.communicate(timeout=timeout_s)
             except subprocess.TimeoutExpired:
+                termina_albero(proc)
                 try:
-                    proc.kill()
                     proc.communicate(timeout=2)
                 except Exception:
                     pass
@@ -124,19 +210,30 @@ class BackgroundWorker:
         wait_s = 0.0 if background else float(fast_wait if fast_wait is not None else config.WORKER_FAST_WAIT_SECONDS)
         job = WorkerJob(task_id=uuid.uuid4().hex[:8], label=label, status="running",
                         done_event=threading.Event(), proc=proc)
+        call_id: str | None = getattr(self._tls, "call_id", None)
+        already_cancelled = False
         with self._lock:
             self._jobs[job.task_id] = job
+            if call_id:
+                self._call_jobs.setdefault(call_id, set()).add(job.task_id)
+                already_cancelled = call_id in self._cancelled_calls
             if len(self._jobs) > 50:
                 done_ids = [k for k, v in self._jobs.items() if v.status != "running"]
                 for k in done_ids[:-30]:
                     self._jobs.pop(k, None)
+        if already_cancelled:
+            self.cancel(job.task_id)
+            return job.output
         bg_notified = threading.Event()
 
         def _monitor():
+            self._tls.job = job
             try:
                 status, output = lavoro()
             except Exception as e:
                 status, output = "error", security.redact_text(str(e))
+            finally:
+                self._tls.job = None
             try:
                 with self._lock:
                     if job.status != "cancelled":
@@ -181,15 +278,14 @@ class BackgroundWorker:
             j.status = "cancelled"
             j.output = "Annullato dall'utente."
             proc = j.proc
+            on_cancel = j.on_cancel
         if proc is not None:
+            termina_albero(proc)
+        if on_cancel is not None:
             try:
-                proc.terminate()
-                proc.wait(timeout=1.5)
+                on_cancel()
             except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+                pass
         j.done_event.set()
         return f"Task {tid} annullato."
 
@@ -197,6 +293,9 @@ class BackgroundWorker:
         self.shutdown()
         with self._lock:
             self._jobs.clear()
+            self._call_jobs.clear()
+            self._call_procs.clear()
+            self._cancelled_calls.clear()
 
     def shutdown(self) -> None:
         with self._lock:

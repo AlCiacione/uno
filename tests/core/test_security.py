@@ -28,6 +28,11 @@ from uno.tools.tools import _frame_untrusted
         r"C:\chiavi\store.pfx",
         r"C:\chiavi\store.p12",
         r"C:\chiavi\id_ed25519_work",
+        os.path.join(os.path.dirname(config.BASE_DIR), ".env:$DATA"),
+        os.path.join(os.path.dirname(config.BASE_DIR), ".env:stream"),
+        r"C:\tmp\fake.env",
+        "~/.docker/config.json",
+        "~/.kube/config",
     ],
 )
 def test_blacklisted_paths(path):

@@ -9,12 +9,27 @@ import pytest
 # Disabilita il logging durante i test per non scrivere in uno/logs/*.log.
 logging.disable(logging.CRITICAL)
 
-from uno import config, providers  # noqa: E402
+from uno import config, logging_setup, providers  # noqa: E402
 from uno.agent.worker import worker  # noqa: E402
 from uno.audio import tts, vad  # noqa: E402
 from uno.core import security, state  # noqa: E402
 from uno.llm import apprendimento, live  # noqa: E402
 from uno.tools import browser_cdp, tools, ui_control  # noqa: E402
+
+
+# Stacca e chiude i FileHandler di produzione: anche con caplog.at_level() i test
+# non devono mai scrivere un solo byte in uno/logs/*.log (T8).
+for _lname in ("uno.full", "uno.conversazioni", "uno.tools", "uno.metriche"):
+    _lg = logging.getLogger(_lname)
+    for _h in list(_lg.handlers):
+        if isinstance(_h, logging.FileHandler):
+            _lg.removeHandler(_h)
+            try:
+                _h.close()
+            except Exception:
+                pass
+    if not _lg.handlers:
+        _lg.addHandler(logging.NullHandler())
 
 
 def _drain_queue(q: queue.Queue) -> None:

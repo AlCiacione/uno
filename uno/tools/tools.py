@@ -74,7 +74,14 @@ def calculate(expression):
     if len(expression) > 200:
         return "Espressione non valida: troppo lunga."
     try:
-        result = _calc_eval(ast.parse(expression, mode="eval"))
+        try:
+            tree = ast.parse(expression, mode="eval")
+            result = _calc_eval(tree)
+        except (SyntaxError, ValueError, TypeError):
+            if "," not in expression:
+                raise
+            normalized = re.sub(r"(?<=\d),(?=\d)", ".", expression)
+            result = _calc_eval(ast.parse(normalized, mode="eval"))
         if isinstance(result, float) and result.is_integer():
             result = int(result)
         return f"Risultato: {result}"

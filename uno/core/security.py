@@ -23,7 +23,7 @@ from ..fileutil import scrivi_json_atomico
 from . import state
 from .events import Priority
 
-BLACKLISTED_EXTENSIONS = {".pem", ".key", ".pfx", ".p12", ".kdbx", ".kdb", ".ppk", ".jks", ".keystore"}
+BLACKLISTED_EXTENSIONS = {".pem", ".key", ".pfx", ".p12", ".kdbx", ".kdb", ".ppk", ".jks", ".keystore", ".env"}
 # Nomi di file con credenziali in chiaro (git, curl, ftp, PostgreSQL, PyPI, npm).
 BLACKLISTED_NAMES = frozenset({".git-credentials", ".netrc", "_netrc", ".pgpass", ".pypirc", ".npmrc"})
 
@@ -64,7 +64,7 @@ def _oscura_carte(text: str) -> str:
 _SENSITIVE_PATH_PATTERNS = (
     re.compile(
         r"""(?i)[A-Za-z]:\\[^\s"'|;]*?(?:"""
-        r"""\\\.ssh|\\\.gnupg|\\\.aws|\\\.azure"""
+        r"""\\\.ssh|\\\.gnupg|\\\.aws|\\\.azure|\\\.docker|\\\.kube"""
         r"""|\\Google\\Chrome\\User Data|\\Microsoft\\Edge\\User Data"""
         r"""|\\BraveSoftware|\\Mozilla|\\Vivaldi|\\Chromium|\\Opera Software"""
         r"""|\\1Password|\\Packages|\\browser_cdp_profile"""
@@ -105,6 +105,8 @@ def blacklisted_dirs() -> tuple[str, ...]:
         os.path.join("~", ".gnupg"),
         os.path.join("~", ".aws"),
         os.path.join("~", ".azure"),
+        os.path.join("~", ".docker"),
+        os.path.join("~", ".kube"),
     ]
     appdata = os.environ.get("APPDATA")
     if appdata:
@@ -132,12 +134,14 @@ def blacklisted_dirs() -> tuple[str, ...]:
 
 
 def _has_sensitive_component(norm_path: str) -> bool:
-    """True se il path tocca .env/.env.*, chiavi private o id_rsa/id_ed25519."""
-    parts = [part.lower().rstrip(". ") for part in Path(norm_path).parts if part]
+    """True se il path tocca .env/.env.*/*.env, ADS NTFS, chiavi private o id_rsa/id_ed25519."""
+    p = Path(norm_path)
+    raw_parts = p.parts[1:] if p.drive else p.parts
+    parts = [part.split(":", 1)[0].lower().rstrip(". ") for part in raw_parts if part]
     for part in parts:
         if part == ".env" or part.startswith(".env.") or part in BLACKLISTED_NAMES:
             return True
-    name = os.path.basename(norm_path).lower().rstrip(". ")
+    name = os.path.basename(norm_path).split(":", 1)[0].lower().rstrip(". ")
     if not name:
         return False
     if name.startswith(("id_rsa", "id_ed25519")):

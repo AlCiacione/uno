@@ -4,7 +4,9 @@ from dataclasses import dataclass
 import itertools
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -23,6 +25,15 @@ _AX_INTERACTIVE_ROLES = frozenset({
     "button", "link", "textbox", "searchbox", "combobox",
     "checkbox", "radio", "menuitem", "tab",
 })
+
+_SENSITIVE_AUTOCOMPLETE = frozenset({
+    "current-password", "new-password", "cc-number", "cc-csc",
+    "cc-exp", "cc-exp-month", "cc-exp-year", "cc-name", "one-time-code",
+})
+_SENSITIVE_FIELD_RE = re.compile(
+    r"\b(password|passwd|pwd|iban|cvv|cvc|csc|otp|pin|card[-_ ]?number|credit[-_ ]?card|carta[-_ ]?di[-_ ]?credito|codice[-_ ]?sicurezza)\b",
+    re.I,
+)
 
 _FORBIDDEN_PROFILE_FRAGMENTS = (
     os.path.join("google", "chrome", "user data"),
@@ -81,16 +92,21 @@ def _find_browser_executable() -> str:
     raise RuntimeError("Nessun eseguibile Chrome o Edge trovato sul sistema.")
 
 
-def _build_launch_args(exe: str, profile_dir: str) -> list[str]:
-    return [
+def _build_launch_args(exe: str, profile_dir: str, proxy_port: int | None = None) -> list[str]:
+    args = [
         exe,
         f"--user-data-dir={profile_dir}",
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=0",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--no-first-run",
         "--no-default-browser-check",
-        "about:blank",
     ]
+    if proxy_port:
+        args.append(f"--proxy-server=http://127.0.0.1:{proxy_port}")
+        args.append("--proxy-bypass-list=<-loopback>")
+    args.append("about:blank")
+    return args
 
 
 def _read_devtools_port(profile_dir: str, timeout: float = 10.0) -> int:
@@ -138,6 +154,152 @@ def _should_allow_fetch_request(req_url: str, resource_type: str) -> tuple[bool,
     return security.is_url_dns_safe(raw)
 
 
+class _LocalSafeProxy:
+    """Mini forward proxy HTTP/CONNECT su 127.0.0.1: risolve il DNS una sola volta, blocca IP locali/privati
+    (iframe, ServiceWorker, WebSocket) e si connette direttamente all'IP verificato (anti DNS rebinding)."""
+
+    def __init__(self):
+        self._server: asyncio.AbstractServer | None = None
+        self.port: int = 0
+        self._tasks: set[asyncio.Task] = set()
+
+    async def start(self) -> int:
+        self._server = await asyncio.start_server(self._handle_client, host="127.0.0.1", port=0)
+        sock = self._server.sockets[0]
+        self.port = int(sock.getsockname()[1])
+        return self.port
+
+    async def close(self) -> None:
+        srv = self._server
+        self._server = None
+        self.port = 0
+        if srv is not None:
+            srv.close()
+        tasks = list(self._tasks)
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if srv is not None:
+            try:
+                await srv.wait_closed()
+            except Exception:
+                pass
+
+    @staticmethod
+    async def _resolve_public_target(host: str, port: int) -> tuple[str, int, int] | None:
+        clean_host = (host or "").strip().strip("[]")
+        if not clean_host or not (1 <= port <= 65535):
+            return None
+        host_url = f"[{clean_host}]" if ":" in clean_host else clean_host
+        if not security.is_url_syntax_safe(f"http://{host_url}:{port}/")[0]:
+            return None
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return None
+        if not infos:
+            return None
+        for info in infos:
+            if not security._is_public_ip(info[4][0]):
+                return None
+        return infos[0][4][0], port, infos[0][0]
+
+    @staticmethod
+    async def _pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                chunk = await src.read(65536)
+                if not chunk:
+                    break
+                dst.write(chunk)
+                await dst.drain()
+            if dst.can_write_eof():
+                dst.write_eof()
+        except (OSError, asyncio.CancelledError):
+            pass
+
+    @staticmethod
+    def _parse_connect_target(target: str) -> tuple[str, int]:
+        if target.startswith("["):
+            host, _, rest = target[1:].partition("]")
+            port_str = rest.lstrip(":")
+            return host, int(port_str) if port_str else 443
+        host, sep, port_str = target.rpartition(":")
+        if sep and port_str.isdigit():
+            return host, int(port_str)
+        return target, 443
+
+    async def _send_403(self, writer: asyncio.StreamWriter, target: str) -> None:
+        tools_logger.warning(f"[CDP-PROXY] bloccato: {target[:120]}")
+        writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        remote_w: asyncio.StreamWriter | None = None
+        try:
+            raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
+            if len(raw_head) > 16384:
+                return
+            lines = raw_head.decode("latin-1", errors="replace").split("\r\n")
+            parts = lines[0].split(" ", 2)
+            if len(parts) != 3:
+                return
+            method, target, version = parts
+            if method.upper() == "CONNECT":
+                try:
+                    host, port = self._parse_connect_target(target)
+                except ValueError:
+                    await self._send_403(writer, target)
+                    return
+                resolved = await self._resolve_public_target(host, port)
+                if resolved is None:
+                    await self._send_403(writer, target)
+                    return
+                ip, port, family = resolved
+                remote_r, remote_w = await asyncio.wait_for(
+                    asyncio.open_connection(host=ip, port=port, family=family), timeout=10.0
+                )
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
+            else:
+                parsed = urllib.parse.urlsplit(target)
+                if parsed.scheme.lower() != "http" or not parsed.hostname:
+                    await self._send_403(writer, target)
+                    return
+                port = parsed.port or 80
+                resolved = await self._resolve_public_target(parsed.hostname, port)
+                if resolved is None:
+                    await self._send_403(writer, target)
+                    return
+                ip, port, family = resolved
+                remote_r, remote_w = await asyncio.wait_for(
+                    asyncio.open_connection(host=ip, port=port, family=family), timeout=10.0
+                )
+                rel = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+                hdrs = [
+                    h for h in lines[1:]
+                    if h and h.split(":", 1)[0].strip().lower() not in ("proxy-connection", "proxy-authorization")
+                ]
+                out_head = "\r\n".join([f"{method} {rel} {version}", *hdrs, "", ""])
+                remote_w.write(out_head.encode("latin-1", errors="replace"))
+                await remote_w.drain()
+            await asyncio.gather(self._pipe(reader, remote_w), self._pipe(remote_r, writer), return_exceptions=True)
+        except Exception:
+            pass
+        finally:
+            for w in (remote_w, writer):
+                if w is not None:
+                    try:
+                        w.close()
+                    except Exception:
+                        pass
+
+
 class _CDPClient:
     """Client CDP asincrono su thread dedicato uno-cdp con Fetch interception pre-invio."""
 
@@ -156,6 +318,7 @@ class _CDPClient:
         self.navigazioni_bloccate: list[str] = []  # documenti fermati da Fetch (es. redirect verso la LAN)
         self.dialoghi: list[str] = []              # alert/confirm/prompt chiusi d'ufficio
         self._last_used: float = 0.0
+        self._proxy: _LocalSafeProxy | None = None
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None and self._ws is not None
@@ -178,7 +341,10 @@ class _CDPClient:
                 except OSError:
                     pass
             exe = _find_browser_executable()
-            args = _build_launch_args(exe, profile_dir)
+            proxy = _LocalSafeProxy()
+            proxy_port = asyncio.run_coroutine_threadsafe(proxy.start(), self._loop).result(timeout=5.0)
+            self._proxy = proxy
+            args = _build_launch_args(exe, profile_dir, proxy_port=proxy_port)
             self._proc = subprocess.Popen(
                 args,
                 stdout=subprocess.DEVNULL,
@@ -314,10 +480,17 @@ class _CDPClient:
         if rt is not None and not rt.done():
             self._loop.call_soon_threadsafe(rt.cancel)
         proc = self._proc
+        proxy = self._proxy
         self._proc = None
+        self._proxy = None
         self._port = None
         self._active_target_id = ""
         self._popup_urls.clear()
+        if proxy is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(proxy.close(), self._loop).result(timeout=1.5)
+            except Exception:
+                pass
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
@@ -419,9 +592,29 @@ def _extract_ax_prop(node: dict, prop_name: str):
     return None
 
 
+def _is_sensitive_field(attr_map: dict[str, str], ax_name: str = "") -> bool:
+    """True per password, carte di credito, IBAN, CVV, OTP o PIN."""
+    if attr_map.get("type", "").lower() == "password":
+        return True
+    ac_tokens = attr_map.get("autocomplete", "").lower().split()
+    if any(tok in _SENSITIVE_AUTOCOMPLETE for tok in ac_tokens):
+        return True
+    for candidate in (
+        attr_map.get("name", ""),
+        attr_map.get("id", ""),
+        attr_map.get("aria-label", ""),
+        attr_map.get("placeholder", ""),
+        ax_name,
+    ):
+        if candidate and _SENSITIVE_FIELD_RE.search(str(candidate)):
+            return True
+    return False
+
+
 def _resolve_node_href_and_pw(backend_id: int, ax_node: dict) -> tuple[str, bool]:
     href = str(_extract_ax_prop(ax_node, "url") or "").strip()
-    is_pw = bool(_extract_ax_prop(ax_node, "protected"))
+    ax_name = str(((ax_node.get("name") or {}).get("value")) or "")
+    is_pw = bool(_extract_ax_prop(ax_node, "protected")) or _is_sensitive_field({}, ax_name)
     if backend_id and (not href or not is_pw):
         try:
             desc = _cdp.call("DOM.describeNode", {"backendNodeId": backend_id})
@@ -429,7 +622,7 @@ def _resolve_node_href_and_pw(backend_id: int, ax_node: dict) -> tuple[str, bool
             attr_map = {attrs[i].lower(): attrs[i + 1] for i in range(0, len(attrs) - 1, 2)}
             if not href and "href" in attr_map:
                 href = str(attr_map["href"]).strip()
-            if attr_map.get("type", "").lower() == "password":
+            if _is_sensitive_field(attr_map, ax_name):
                 is_pw = True
         except Exception:
             pass
@@ -503,7 +696,7 @@ def _reverify_node(node: BrowserNode) -> None:
     cur_name = _clean_text(((cur.get("name") or {}).get("value")) or "")
     cur_href, cur_pw = _resolve_node_href_and_pw(node.backend_node_id, cur)
     if cur_pw:
-        raise PermissionError("campo password vietato")
+        raise PermissionError("campo password/sensibile vietato")
     if cur_role != node.role or cur_name != node.name:
         raise RuntimeError("ruolo o nome elemento cambiato")
     if node.role == "link" and cur_href != node.href:
@@ -576,16 +769,20 @@ def browser(azione, url="", domanda="", elemento=None, testo="", invio=False, di
             if not ok_syn:
                 return f"Bloccato: {reason_syn}."
             if state.turno_tainted:
+                from .tools import memoria_fatti
+                locali = [*state.session_read_snippets, *memoria_fatti()]
                 ok_out, reason_out = security.check_outbound_allowed(
                     target,
-                    local_snippets=state.session_read_snippets,
+                    local_snippets=locali,
                     extra_secrets=config.SECRETS,
                     tainted=True,
                     max_chars=config.BROWSER_URL_MAX_CHARS,
                     check_cap=False,
+                    precedenti=state.outbound_testi,
                 )
                 if not ok_out:
                     return f"Bloccato per sicurezza: {reason_out}."
+                state.record_outbound(target, count=False)
                 host = urllib.parse.urlsplit(target).hostname or target[:40]
                 return _chiedi(
                     f"aprire nel browser isolato: {target}",
@@ -610,7 +807,7 @@ def browser(azione, url="", domanda="", elemento=None, testo="", invio=False, di
             if node is None:
                 return f"Errore: elemento {eid} non trovato o scaduto. Riesegui browser('read')."
             if node.is_password:
-                return "Bloccato: i campi password non sono accessibili."
+                return "Bloccato: i campi password o sensibili (carta, IBAN, OTP, PIN) non sono accessibili."
             host = urllib.parse.urlsplit(node.page_url).hostname or node.page_url[:40]
 
             if az == "click":
@@ -624,16 +821,21 @@ def browser(azione, url="", domanda="", elemento=None, testo="", invio=False, di
                 )
 
             txt = str(testo if testo is not None else "")
+            from .tools import memoria_fatti
+            locali = [*state.session_read_snippets, *memoria_fatti()]
             ok_out, reason_out = security.check_outbound_allowed(
                 txt,
-                local_snippets=state.session_read_snippets,
+                local_snippets=locali,
                 extra_secrets=config.SECRETS,
                 tainted=state.turno_tainted,
                 max_chars=config.BROWSER_URL_MAX_CHARS,
                 check_cap=False,
+                precedenti=state.outbound_testi,
             )
             if not ok_out:
                 return f"Bloccato per sicurezza: {reason_out}."
+            if state.turno_tainted:
+                state.record_outbound(txt, count=False)
             invio_flag = bool(invio)
             invio_txt = " e premere Invio" if invio_flag else ""
             literal = f"scrivere nel campo {node.role} '{node.name}' su {host}{invio_txt}: {txt}"

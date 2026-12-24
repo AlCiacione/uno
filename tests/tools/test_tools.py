@@ -13,6 +13,10 @@ from uno.tools.tools import calculate, leggi_pagina, memoria, memoria_prompt, pc
 
 def test_calculate_valid_and_blocked_expressions():
     assert calculate("2+2") == "Risultato: 4"
+    assert calculate("3,25 + 2,5") == "Risultato: 5.75"
+    assert calculate("round(3,14, 1)") == "Risultato: 3.1"
+    assert calculate("min(1, 2)") == "Risultato: 1"
+    assert calculate("1/0") == "Errore: divisione per zero."
     assert calculate("9**9**9").startswith("Espressione non valida")
 
 

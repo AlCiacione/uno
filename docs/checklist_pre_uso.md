@@ -83,6 +83,8 @@ Il documento ha cinque parti:
 
 ## 2. Funzionalità che UNO deve avere
 
+> **Superata il 12/12/2026** da [funzionalita_e_test.md](funzionalita_e_test.md): stessi numeri F1–F91 più F92–F114, stato aggiornato dopo le fasi A–E, test automatici e prove dal vivo affiancati. Le tabelle qui sotto restano come stato al 04/12.
+
 Stato: **C'è** = nel codice, senza difetti noti (non significa provata dal vivo). **Parziale** = manca un pezzo. **Difetto** = vedi parte 1. **Manca** = non c'è nel codice.
 
 ### 2.1 Attivazione e conversazione
@@ -338,6 +340,8 @@ Stato: **C'è** = nel codice, senza difetti noti (non significa provata dal vivo
 ---
 
 ## 4. Test da fare
+
+> **Superata il 12/12/2026** da [funzionalita_e_test.md](funzionalita_e_test.md), parti 1, 3 e 7: catalogo aggiornato con risultato atteso misurabile e registro esiti. I codici delle prove (A1, B3, H10…) sono gli stessi.
 
 Esito da scrivere accanto a ogni voce: data, OK o KO, nota. Correggere prima i difetti P1 della parte 1.
 

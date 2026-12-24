@@ -66,6 +66,10 @@ kernel32.GetTickCount.restype = wintypes.DWORD
 
 # Callback di EnumWindows: ritornare False ferma l'enumerazione.
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [EnumWindowsProc, wintypes.LPARAM]
+user32.EnumWindows.restype = wintypes.BOOL
+user32.EnumChildWindows.argtypes = [wintypes.HWND, EnumWindowsProc, wintypes.LPARAM]
+user32.EnumChildWindows.restype = wintypes.BOOL
 
 
 def finestra_in_primo_piano() -> int:

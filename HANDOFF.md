@@ -22,13 +22,14 @@ UNO è un assistente vocale residente per Windows 11 (Python 3.12 + `uv`) basato
 - **UI & Prompt (`6ecd1c6`, `9fb0a2b`):** nuovo system prompt conversazionale e indicatore a bordo luminoso + isola + tray (sostituisce il vecchio pallino Tkinter).
 - **Fase D (`7bb9ee0`):** annunci proattivi con finestra risposta 8s a 0 token, notifiche chat raggruppate (`WhatsApp`, `Telegram`, `Discord`), watcher Download, DND manuale/orario/riepiloghi, avvisi rete e batteria.
 - **Fase E (`ad8ddb6`):** memoria appresa anche post-ricerca, aggiornamento memoria in sessione con backup, autostart (`uno-autostart` / `uno_avvio.pyw`), arresto d'emergenza (`Ctrl+Alt+Esc` + `ferma_uno.bat`), riavvio e watchdog 30s.
+- **Fase F (codice completato, in attesa di prove dal vivo F1):**
+  - `F2`: fix app UWP/moderne (`EnumChildWindows` + fallback `EnumWindows` con gate `UI_WRITE_ALLOWLIST`, `SetFocus()` UIA, ruolo `Document` per Blocco note Win11) in `uno/win32.py` e `uno/tools/ui_control.py`.
+  - `F3`: hardening browser isolato (campi sensibili `cc-number`/`cc-csc`/`one-time-code`/`iban`/`cvv`/`otp`/`pin`, controllo outbound con `memoria_fatti()` e `outbound_testi`, mini forward proxy HTTP/CONNECT locale `_LocalSafeProxy` anti DNS rebinding + `--proxy-bypass-list=<-loopback>` + WebRTC disabilitato) in `uno/tools/browser_cdp.py`.
+  - `F5`: cancellazione reale dell'albero di processi (`termina_albero`, `bind_call`, `register_proc`, `cancel_call` su `tool_call_cancellation`) in `uno/agent/worker.py`, `uno/tools/file_e_python.py` e `uno/llm/live.py`.
 
 ## Prossimi passi (dal piano `docs/piano_fasi_a_h.md`)
-1. **Fase F (Azioni):**
-   - `F1`: prove guidate dal vivo (sezioni `APP` e `G` di `docs/checklist_pre_uso.md`).
-   - `F2`: fix app UWP/moderne in `ui_control.py` (es. Calcolatrice).
-   - `F3`: hardening browser isolato (campi sensibili, iframe/worker, mini forward proxy locale anti DNS rebinding).
-   - `F5`: cancellazione reale dell'albero di processo quando un tool viene annullato.
+1. **Fase F1 (Prove guidate dal vivo con l'utente):**
+   - `APP1`–`APP8` (Blocco note Win11, Calcolatrice, Word/Excel/Paint, blacklist, TOCTOU) e `G1`–`G9` (`netstat -ano | findstr LISTENING`, profilo vuoto, 5 siti, indirizzi vietati), annotando gli esiti in `docs/rapporto_test.md`.
 2. **Fase G residua (Robustezza):**
    - `G3`: autodiagnosi 0-token all'avvio (`diagnosi()`).
    - `G4`: comando `uno-cancella-dati`, scadenza log ruotati >30 giorni, avviso OneDrive.
@@ -41,7 +42,7 @@ UNO è un assistente vocale residente per Windows 11 (Python 3.12 + `uv`) basato
 *(Chiusi rispetto al 03/12: timeout primo audio/pensa, lock `chiudi_se_inattivo`, taint persistente per sessione, memoria aggiornata in sessione, testi superati in `README.md`.)*
 1. **Risposte dei tool in blocco (`live.py:_rispondi`):** un tool veloce aspetta quello lento per evitare risposte doppie su `gemini-4-live`.
 2. **`LIVE_THINKING = "minimal"`:** con `low` o superiore il server non emetteva le tool call (al 03/12); da riprovare con futuri aggiornamenti del modello.
-3. **Annullare un tool non ferma il thread/processo sottostante:** previsto in **Fase F5**.
+3. **Annullare un tool non ferma il thread/processo sottostante:** chiuso per `shell` e `python` in **Fase F5** (`worker.cancel_call` su `tool_call_cancellation`); restano solo i tool brevi in-process senza sottoprocesso.
 4. **Riconnessione in streaming:** se la sessione cade a metà turno l'utente deve ripetere.
 5. **Battute d'attesa in cache (`uno/data/attese_live`):** salvate per voce e frase, non per modello.
 

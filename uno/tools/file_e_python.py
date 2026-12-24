@@ -16,7 +16,7 @@ import time
 import uuid
 
 from .. import config
-from ..agent.worker import worker
+from ..agent.worker import termina_albero, worker
 from ..core import security, state
 from ..core.security import BLACKLISTED_EXTENSIONS, assert_path_allowed, blacklisted_dirs, is_path_blacklisted
 from ..logging_setup import tools_logger
@@ -197,6 +197,25 @@ def _cerca(p, testo):
     return ("Trovati: " + "; ".join(trovati[:30])) if trovati else f"Nessun nome con '{testo}' in {_nome(p)}."
 
 
+def _e_file_critico_uno(p: str) -> bool:
+    """True se p e' dentro .git o coincide con un file di configurazione/stato critico di UNO."""
+    norm = os.path.normcase(os.path.realpath(p))
+    parts = {part.lower() for part in norm.replace("/", "\\").split("\\") if part}
+    if ".git" in parts:
+        return True
+    critici = (
+        getattr(config, "__file__", None),
+        getattr(config, "SHELL_ALLOW_FILE", None),
+        getattr(config, "MEMORIA_FILE", None),
+        getattr(config, "PROMEMORIA_FILE", None),
+        getattr(config, "CONSUMI_FILE", None),
+    )
+    for c in critici:
+        if c and norm == os.path.normcase(os.path.realpath(c)):
+            return True
+    return False
+
+
 def file(azione, percorso="", destinazione="", contenuto="", testo=""):
     """Tool LLM: file e cartelle. Percorsi relativi = sandbox; 'Documenti/...',
     'Desktop/...', 'Download/...' o assoluti sotto la cartella utente."""
@@ -213,7 +232,10 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
         if azione not in ("scrivi", "aggiungi", "crea_cartella") and not os.path.exists(p):
             return f"Errore: {_nome(p)} non esiste."
         d, d_sandbox = _risolvi(destinazione) if azione in ("sposta", "copia") else (None, True)
-        if p_sandbox and d_sandbox and not (state.turno_tainted and azione != "leggi"):
+        critico = azione in ("scrivi", "aggiungi", "sposta", "copia", "elimina") and (
+            _e_file_critico_uno(p) or (bool(d) and _e_file_critico_uno(d))
+        )
+        if p_sandbox and d_sandbox and not critico and not (state.turno_tainted and azione != "leggi"):
             return _esegui(azione, p, d, contenuto)
         elimina_label = "eliminare" if p_sandbox else "spostare in DA ELIMINARE"
         verbo = {"elimina": elimina_label, "leggi": "aprire", "crea_cartella": "creare la cartella",
@@ -222,7 +244,9 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
         cosa = f"{verbo} {_nome(p)}" + (f" in {_nome(d)}" if d else "")
         args = {"azione": azione, "percorso": p, "destinazione": d or ""}
         voice_summary = None
-        ui_only = False
+        ui_only = critico
+        if critico:
+            cosa = "[ATTENZIONE: file protetto di UNO o .git] " + cosa
         if azione in ("scrivi", "aggiungi"):
             esiste = os.path.exists(p)
             anteprima = contenuto[:1500]
@@ -232,7 +256,7 @@ def file(azione, percorso="", destinazione="", contenuto="", testo=""):
                 f": «{anteprima}{'…' if len(contenuto) > 1500 else ''}»"
             )
             voice_summary = f"{verbo} {_nome(p)} ({len(contenuto)} caratteri)"
-            ui_only = len(contenuto) > 200 or "\n" in contenuto
+            ui_only = ui_only or len(contenuto) > 200 or "\n" in contenuto
             args["contenuto_len"] = len(contenuto)
             args["contenuto_sha256"] = hashlib.sha256(contenuto.encode("utf-8")).hexdigest()
         return _chiedi(
@@ -317,22 +341,7 @@ def _motivo_conferma(codice):
     return ""
 
 
-def _termina_albero(proc):
-    """Chiude uv e il Python figlio: col solo kill di uv lo script restava vivo."""
-    try:
-        import psutil
-        figli = psutil.Process(proc.pid).children(recursive=True)
-    except Exception:
-        figli = []
-    for p in [*figli]:
-        try:
-            p.kill()
-        except Exception:
-            pass
-    try:
-        proc.kill()
-    except Exception:
-        pass
+_termina_albero = termina_albero
 
 
 def _esegui_python(codice, consentiti, librerie=()):
@@ -359,10 +368,12 @@ def _esegui_python(codice, consentiti, librerie=()):
     con = [a for lib in (*config.PYTHON_LIBRERIE_BASE, *librerie) for a in ("--with", lib)]
     comando = [_UV, "run", "-q", "--no-project", "--python", config.PYTHON_VERSIONE, *con,
                "python", "-I", _RUNNER, script]
+    proc = None
     try:
         proc = subprocess.Popen(comando, cwd=SANDBOX, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        worker.register_proc(proc)
         try:
             stdout, stderr = proc.communicate(timeout=config.PYTHON_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -370,6 +381,8 @@ def _esegui_python(codice, consentiti, librerie=()):
             proc.communicate()
             return f"Errore: script interrotto dopo {config.PYTHON_TIMEOUT} secondi."
     finally:
+        if proc is not None:
+            worker.unregister_proc(proc)
         try:
             os.remove(script)
         except OSError:
